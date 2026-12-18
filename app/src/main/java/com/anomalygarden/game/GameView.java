@@ -16,7 +16,7 @@ import java.util.Random;
 
 /** Вся игра: меню, уровни, «три в ряд», огород, коллекция, команда и арена ауры. */
 public class GameView extends View {
-    static final String VERSION = "1.3.0";
+    static final String VERSION = "1.3.1";
     static final int VW = 480, VH = 800;
     static final int SIZE = 7;
     static final int CELL = 52, GAP = 4, STRIDE = CELL + GAP;
@@ -955,7 +955,7 @@ public class GameView extends View {
                 else if (phase == Phase.LOSE) rects = new RectF[]{bGameRetry, bGameBack};
                 else rects = new RectF[]{bBackTop, bGameBack, bGameRetry};
                 break;
-            case GARDEN: rects = new RectF[]{bBackTop, bToCollect}; break;
+            case GARDEN: rects = new RectF[]{bBackTop, bBackLow, bToCollect}; break;
             case COLLECT: rects = new RectF[]{bBackTop, bBackLow, bScrollUp, bScrollDown}; break;
             case TEAM: rects = new RectF[]{bBackTop, bTeamUp, bTeamGo, bTeamDown}; break;
             case ARENA_LEVELS: rects = new RectF[]{bBackTop, bBackLow, bArenaTeam}; break;
@@ -995,7 +995,10 @@ public class GameView extends View {
                 touchGame(x, y);
                 break;
             case GARDEN:
-                if (bBackTop.contains(x, y)) { screen = Screen.MENU; break; }
+                if (bBackTop.contains(x, y) || bBackLow.contains(x, y)) {
+                    screen = Screen.MENU;
+                    break;
+                }
                 if (bToCollect.contains(x, y)) { screen = Screen.COLLECT; collectScroll = 0; break; }
                 for (int i = 0; i < 6; i++) {
                     if (plotRect(i).contains(x, y)) { tapPlot(i); break; }
