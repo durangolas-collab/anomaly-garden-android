@@ -554,6 +554,8 @@ public class GameView extends View {
         return out;
     }
 
+    private void say(String s) { toast = s; toastT = 2200; }
+
     // ----------арена и бои----------
 
     private int plantHp(int code) {
