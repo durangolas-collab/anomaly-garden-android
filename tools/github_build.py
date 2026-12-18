@@ -128,31 +128,37 @@ def main():
         die(f"git push failed: {redact(push.stderr[-500:])}")
     print("Код загружен", flush=True)
 
-    dispatched = False
-    for attempt in range(12):
-        try:
-            api(f"/repos/{repo}/actions/workflows/{WORKFLOW}/dispatches",
-                method="POST", payload={"ref": branch})
-            dispatched = True
-            break
-        except SystemExit:
-            if attempt == 11:
-                die("Не удалось запустить workflow")
-            time.sleep(5)
-    if not dispatched:
-        die("Workflow не запущен")
-    print("Workflow запущен", flush=True)
-
-    run_id = None
-    for _ in range(60):
-        runs = api(f"/repos/{repo}/actions/runs?event=workflow_dispatch&per_page=10")
-        for r in runs.get("workflow_runs", []):
-            if r.get("head_branch") == branch:
-                run_id = r["id"]
+    run_id = os.environ.get("RUN_ID", "").strip()
+    if not run_id and len(sys.argv) > 1:
+        run_id = sys.argv[1].strip()
+    if run_id:
+        print(f"Используем уже запущенный run #{run_id}", flush=True)
+    else:
+        dispatched = False
+        for attempt in range(12):
+            try:
+                api(f"/repos/{repo}/actions/workflows/{WORKFLOW}/dispatches",
+                    method="POST", payload={"ref": branch})
+                dispatched = True
                 break
-        if run_id:
-            break
-        time.sleep(5)
+            except SystemExit:
+                if attempt == 11:
+                    die("Не удалось запустить workflow")
+                time.sleep(5)
+        if not dispatched:
+            die("Workflow не запущен")
+        print("Workflow запущен", flush=True)
+        time.sleep(8)
+
+    if not run_id:
+        for _ in range(60):
+            runs = api(f"/repos/{repo}/actions/runs?event=workflow_dispatch&per_page=10")
+            ids = [r["id"] for r in runs.get("workflow_runs", [])
+                   if r.get("head_branch") == branch]
+            if ids:
+                run_id = max(ids)
+                break
+            time.sleep(5)
     if not run_id:
         die("Не найден запуск workflow")
     print(f"Run #{run_id}: ожидание сборки…", flush=True)
