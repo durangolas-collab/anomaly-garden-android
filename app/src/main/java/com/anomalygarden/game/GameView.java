@@ -234,7 +234,7 @@ public class GameView extends View {
             seeds += reward;
             if (level + 1 > unlocked) unlocked = Math.min(MAX_LEVEL, level + 1);
             save();
-            toast("+" + reward + " семян! Уровень " + level + " пройден");
+            say("+" + reward + " семян! Уровень " + level + " пройден");
             phase = Phase.WIN;
         } else if (moves <= 0) {
             phase = Phase.LOSE;

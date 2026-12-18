@@ -78,9 +78,10 @@ def main():
         die(f"Не удалось получить логин: {user}")
     print(f"Авторизован как: {login}", flush=True)
 
-    candidates = ["anomaly-garden", "anomaly-garden-android",
+    candidates = ["anomaly-garden-android", "anomaly-garden",
                   f"anomaly-garden-{int(time.time()) % 100000}"]
     repo_name = None
+    branch = "main"
     for name in candidates:
         info = api(f"/repos/{login}/{name}", allow_404=True)
         if info is None:
@@ -94,7 +95,10 @@ def main():
             repo_name = name
             branch = "main"
             break
-        print(f"Репозиторий {login}/{name} уже существует, пробуем следующий", flush=True)
+        print(f"Используем существующий репозиторий {login}/{name}", flush=True)
+        repo_name = name
+        branch = info.get("default_branch") or "main"
+        break
     if not repo_name:
         die("Не удалось выбрать имя репозитория")
 
