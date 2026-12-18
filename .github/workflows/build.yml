@@ -1,0 +1,91 @@
+name: Build Anomaly Garden APK
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Java 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      - name: Install Android SDK packages
+        shell: bash
+        run: |
+          SDK="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK" >> "$GITHUB_ENV"
+          SDKMGR=$(find "$SDK/cmdline-tools" -name sdkmanager -type f 2>/dev/null | head -1)
+          if [ -z "$SDKMGR" ]; then
+            echo "sdkmanager not found"; exit 1
+          fi
+          yes | "$SDKMGR" --licenses > /dev/null 2>&1 || true
+          "$SDKMGR" --install "platforms;android-34" "build-tools;34.0.0" > /dev/null
+
+      - name: Install Gradle 8.9
+        shell: bash
+        run: |
+          curl -fsSL -o /tmp/gradle.zip https://services.gradle.org/distributions/gradle-8.9-bin.zip
+          unzip -q /tmp/gradle.zip -d /tmp/gradle-dist
+          echo "/tmp/gradle-dist/gradle-8.9/bin" >> "$GITHUB_PATH"
+
+      - name: Build release APK
+        shell: bash
+        run: |
+          export PATH="/tmp/gradle-dist/gradle-8.9/bin:$PATH"
+          gradle assembleRelease --no-daemon --stacktrace
+          ls -lh app/build/outputs/apk/release/
+
+      - name: Sign APK
+        shell: bash
+        run: |
+          SDK="${ANDROID_HOME:-/usr/local/lib/android/sdk}"
+          BT=$(ls -d "$SDK"/build-tools/* | sort -V | tail -1)
+          echo "Using apksigner: $BT/apksigner"
+          keytool -genkeypair -v \
+            -keystore /tmp/anomaly-release.jks -storetype PKCS12 \
+            -storepass android -keypass android \
+            -alias anomaly -keyalg RSA -keysize 2048 -validity 10000 \
+            -dname "CN=Anomaly Garden, OU=Game, O=Indie, L=Moscow, ST=Moscow, C=RU" \
+            > /dev/null 2>&1
+          SRC=$(ls app/build/outputs/apk/release/*-unsigned.apk 2>/dev/null | head -1)
+          if [ -z "$SRC" ]; then SRC=$(ls app/build/outputs/apk/release/*.apk | head -1); fi
+          OUT="app/build/outputs/apk/release/anomaly-garden-v1.0.0-universal.apk"
+          "$BT/apksigner" sign \
+            --ks /tmp/anomaly-release.jks --ks-pass pass:android --key-pass pass:android \
+            --v1-signing-enabled true --v2-signing-enabled true \
+            --out "$OUT" "$SRC"
+          "$BT/apksigner" verify --print-certs "$OUT" | head -6
+          ls -lh "$OUT"
+
+      - name: Publish GitHub Release
+        continue-on-error: true
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          APK="app/build/outputs/apk/release/anomaly-garden-v1.0.0-universal.apk"
+          gh release create v1.0.0 "$APK" --title "Аномальный Сад v1.0.0" \
+            --notes "Пиксельный три-в-ряд с огородом аномальных растений." \
+            || gh release upload v1.0.0 "$APK" --clobber
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: apk-release
+          path: app/build/outputs/apk/release/anomaly-garden-*.apk
+          if-no-files-found: error
