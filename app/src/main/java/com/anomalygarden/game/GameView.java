@@ -16,7 +16,7 @@ import java.util.Random;
 
 /** Вся игра: меню, уровни, «три в ряд», огород, коллекция, команда и арена ауры. */
 public class GameView extends View {
-    static final String VERSION = "1.3.2";
+    static final String VERSION = "1.3.3";
     static final int VW = 480, VH = 800;
     static final int SIZE = 7;
     static final int CELL = 52, GAP = 4, STRIDE = CELL + GAP;
@@ -25,6 +25,7 @@ public class GameView extends View {
     static final int MAX_LEVEL = 40;
     static final int MAX_ARENA_LEVEL = 10;
     static final int TEAM_SIZE = 4;
+    static final int MAX_PLANT_LEVEL = 10;
     static final long WATER_COOLDOWN = 60000L;
 
     static final int BLOCK_ICE = 1, BLOCK_SAND = 2, BLOCK_FOSSIL = 3,
@@ -114,6 +115,8 @@ public class GameView extends View {
     private long[] plotWaterAt = new long[6];
     private String collection = "";
     private String teamSaved = "";
+    private String plantLevels = "";
+    private int detailCode = -1;
     private int blocksLeft = 0;
     private int blackShotFlash = 0;
     private int plotAnim = 0, seedFlash = 0, waterPulse = 0, auraFlash = 0;
@@ -163,6 +166,8 @@ public class GameView extends View {
     private final RectF bTeamUp = new RectF(20, 702, 92, 754);
     private final RectF bTeamGo = new RectF(104, 702, 376, 754);
     private final RectF bTeamDown = new RectF(388, 702, 460, 754);
+    private final RectF bUpgrade = new RectF(56, 560, 424, 616);
+    private final RectF bUpgradeClose = new RectF(150, 628, 330, 678);
 
     public GameView(Context ctx) {
         super(ctx);
@@ -211,6 +216,7 @@ public class GameView extends View {
         }
         collection = prefs.getString("collection", "");
         teamSaved = prefs.getString("team", "");
+        plantLevels = prefs.getString("plantLevels", "");
     }
 
     private void readInts(String key, int[] dst) {
@@ -240,11 +246,17 @@ public class GameView extends View {
                 .putString("waterAt", wa.toString())
                 .putString("collection", collection)
                 .putString("team", teamSaved)
+                .putString("plantLevels", plantLevels)
                 .apply();
     }
 
     /** Обработка системной кнопки «назад». */
     public boolean goBack() {
+        if (detailCode >= 0) {
+            detailCode = -1;
+            pressed = null;
+            return true;
+        }
         if (screen == Screen.MENU) return false;
         screen = Screen.MENU;
         pressed = null;
@@ -787,14 +799,75 @@ public class GameView extends View {
 
     // ----------арена и бои----------
 
+    // ----------прокачка растений за ауру----------
+
+    private int plantLevel(int code) {
+        if (plantLevels.isEmpty()) return 0;
+        for (String part : plantLevels.split(",")) {
+            String[] kv = part.split(":");
+            if (kv.length != 2) continue;
+            try {
+                if (Integer.parseInt(kv[0]) == code) return Integer.parseInt(kv[1]);
+            } catch (Exception ignored) {}
+        }
+        return 0;
+    }
+
+    private void setPlantLevel(int code, int lvl) {
+        ArrayList<String> parts = new ArrayList<>();
+        boolean found = false;
+        if (!plantLevels.isEmpty()) {
+            for (String part : plantLevels.split(",")) {
+                String[] kv = part.split(":");
+                if (kv.length != 2) continue;
+                try {
+                    if (Integer.parseInt(kv[0]) == code) {
+                        found = true;
+                        if (lvl > 0) parts.add(code + ":" + lvl);
+                        continue;
+                    }
+                } catch (Exception ignored) {}
+                parts.add(part);
+            }
+        }
+        if (!found && lvl > 0) parts.add(code + ":" + lvl);
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < parts.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(parts.get(i));
+        }
+        plantLevels = sb.toString();
+        save();
+    }
+
+    private int upgradeCost(int code) {
+        return 15 + (plantLevel(code) + 1) * 15 + Sprites.rarityOf(code) * 5;
+    }
+
+    private void upgradePlant(int code) {
+        int lv = plantLevel(code);
+        if (lv >= MAX_PLANT_LEVEL) { say("У этого растения уже максимальный уровень"); return; }
+        int cost = upgradeCost(code);
+        if (aura < cost) {
+            say("Не хватает ауры: нужно " + cost + ", есть " + aura);
+            return;
+        }
+        aura -= cost;
+        setPlantLevel(code, lv + 1);
+        auraFlash = 500;
+        say(Sprites.plantName(code) + " прокачано до ур. " + (lv + 1) + "!");
+    }
+
     private int plantHp(int code) {
         int rar = Sprites.rarityOf(code);
-        return 26 + rar * 12 + ((code >> 2) & 7) * 2 + ((code >> 11) & 3) * 3;
+        return 26 + rar * 12 + ((code >> 2) & 7) * 2 + ((code >> 11) & 3) * 3
+                + plantLevel(code) * (5 + rar * 2);
     }
 
     private int plantAtk(int code) {
         int rar = Sprites.rarityOf(code);
-        return 6 + rar * 5 + (code & 3) * 2 + ((code >> 9) & 3) * 2 + ((code >> 8) & 1) * 2;
+        return 6 + rar * 5 + (code & 3) * 2 + ((code >> 9) & 3) * 2 + ((code >> 8) & 1) * 2
+                + plantLevel(code) * (2 + rar);
     }
 
     private int plantPower(int code) {
@@ -954,13 +1027,14 @@ public class GameView extends View {
 
     // ----------ввод----------
 
+    /** Тянем игровое поле на весь экран без полей сверху и снизу. */
+    private float scaleX() { return getWidth() / (float) VW; }
+    private float scaleY() { return getHeight() / (float) VH; }
+
     @Override public boolean onTouchEvent(MotionEvent e) {
         int action = e.getActionMasked();
-        float s = Math.min(getWidth() / (float) VW, getHeight() / (float) VH);
-        float ox = (getWidth() - VW * s) / 2f;
-        float oy = (getHeight() - VH * s) / 2f;
-        float x = (e.getX() - ox) / s;
-        float y = (e.getY() - oy) / s;
+        float x = e.getX() / scaleX();
+        float y = e.getY() / scaleY();
 
         if (action == MotionEvent.ACTION_DOWN) {
             pressed = findPressed(x, y);
@@ -968,7 +1042,7 @@ public class GameView extends View {
             dragging = false;
             dispatchDown(x, y);
         } else if (action == MotionEvent.ACTION_MOVE) {
-            if (screen == Screen.COLLECT || screen == Screen.TEAM) {
+            if ((screen == Screen.COLLECT && detailCode < 0) || screen == Screen.TEAM) {
                 if (Math.abs(y - downY) > 8) dragging = true;
                 if (dragging) {
                     if (screen == Screen.TEAM)
@@ -1001,7 +1075,10 @@ public class GameView extends View {
                 else rects = new RectF[]{bBackTop, bGameBack, bGameRetry};
                 break;
             case GARDEN: rects = new RectF[]{bBackTop, bBackLow, bToCollect}; break;
-            case COLLECT: rects = new RectF[]{bBackTop, bBackLow, bScrollUp, bScrollDown}; break;
+            case COLLECT:
+                if (detailCode >= 0) rects = new RectF[]{bUpgrade, bUpgradeClose};
+                else rects = new RectF[]{bBackTop, bBackLow, bScrollUp, bScrollDown};
+                break;
             case TEAM: rects = new RectF[]{bBackTop, bTeamUp, bTeamGo, bTeamDown}; break;
             case ARENA_LEVELS: rects = new RectF[]{bBackTop, bBackLow, bArenaTeam}; break;
             case BATTLE:
@@ -1050,6 +1127,11 @@ public class GameView extends View {
                 }
                 break;
             case COLLECT:
+                if (detailCode >= 0) {
+                    if (bUpgradeClose.contains(x, y)) detailCode = -1;
+                    else if (bUpgrade.contains(x, y)) upgradePlant(detailCode);
+                    break;
+                }
                 if (bBackTop.contains(x, y) || bBackLow.contains(x, y)) {
                     screen = Screen.MENU;
                 } else if (bScrollUp.contains(x, y)) {
@@ -1064,10 +1146,7 @@ public class GameView extends View {
                         if (col >= 0 && col < 4) {
                             int idx = row * 4 + col;
                             int[] codes = collectionCodes();
-                            if (idx >= 0 && idx < codes.length) {
-                                say(Sprites.rarityName(Sprites.rarityOf(codes[idx]))
-                                        + " " + Sprites.plantName(codes[idx]));
-                            }
+                            if (idx >= 0 && idx < codes.length) detailCode = codes[idx];
                         }
                     }
                 }
@@ -1178,12 +1257,8 @@ public class GameView extends View {
 
     @Override protected void onDraw(Canvas c) {
         super.onDraw(c);
-        float s = Math.min(getWidth() / (float) VW, getHeight() / (float) VH);
-        float ox = (getWidth() - VW * s) / 2f;
-        float oy = (getHeight() - VH * s) / 2f;
         c.save();
-        c.translate(ox, oy);
-        c.scale(s, s);
+        c.scale(scaleX(), scaleY());
         drawBg(c);
         switch (screen) {
             case MENU: drawMenu(c); break;
@@ -1808,6 +1883,8 @@ public class GameView extends View {
     private void drawCollect(Canvas c) {
         panel(c, new RectF(20, 16, 460, 116), Sprites.CYAN);
         text(c, "КОЛЛЕКЦИЯ", VW / 2f, 58, 30, Sprites.TEXT, Paint.Align.CENTER);
+        text(c, "Аура: " + aura, 442, 56, 15,
+                auraFlash > 0 ? Sprites.GOLD : Sprites.PURPLE, Paint.Align.RIGHT);
         int[] codes = collectionCodes();
         int[] rarCount = new int[4];
         for (int code : codes) rarCount[Sprites.rarityOf(code)]++;
@@ -1835,6 +1912,14 @@ public class GameView extends View {
             c.drawBitmap(Sprites.plant(codes[i]), null,
                     new RectF(x + 14, y + 8, x + 92, y + 86), p);
             c.drawBitmap(Sprites.gems[rar], null, new RectF(x + 6, y + 8, x + 26, y + 28), p);
+            int lv = plantLevel(codes[i]);
+            if (lv > 0) {
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(Sprites.GOLD);
+                c.drawRoundRect(new RectF(x + 80, y + 6, x + 102, y + 26), 4, 4, p);
+                text(c, "+" + lv, x + 91, y + 22, 11, Sprites.INK, Paint.Align.CENTER);
+                p.setStyle(Paint.Style.FILL);
+            }
             text(c, Sprites.rarityName(rar), x + 53, y + 104, 11, rc, Paint.Align.CENTER);
             String nm = Sprites.plantName(codes[i]);
             if (nm.length() > 13) nm = nm.substring(0, 13);
@@ -1856,11 +1941,54 @@ public class GameView extends View {
             c.drawRoundRect(new RectF(472, ty, 478, ty + h), 3, 3, p);
             p.setStyle(Paint.Style.FILL);
         }
+        text(c, "Тапни растение — прокачка за ауру", VW / 2f, 674, 12,
+                Sprites.PURPLE, Paint.Align.CENTER);
         text(c, "Всего: " + codes.length + "  •  v" + VERSION, VW / 2f, 694, 13,
                 Sprites.TEXT, Paint.Align.CENTER);
         button(c, bBackLow, "МЕНЮ", false, Sprites.GOLD);
         button(c, bScrollUp, "↑", false, Sprites.CYAN);
         button(c, bScrollDown, "↓", false, Sprites.CYAN);
+        if (detailCode >= 0) drawUpgradePanel(c);
+    }
+
+    /** Окно прокачки растения: аура меняется на постоянный бонус атаки и здоровья. */
+    private void drawUpgradePanel(Canvas c) {
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(0xCC05070F);
+        c.drawRect(0, 0, VW, VH, p);
+        int code = detailCode;
+        int rar = Sprites.rarityOf(code);
+        int lv = plantLevel(code);
+        panel(c, new RectF(36, 210, 444, 690), Sprites.rarityColor(rar));
+        text(c, Sprites.rarityName(rar), VW / 2f, 246, 14, Sprites.rarityColor(rar), Paint.Align.CENTER);
+        text(c, Sprites.plantName(code), VW / 2f, 276, 24, Sprites.TEXT, Paint.Align.CENTER);
+        c.drawBitmap(Sprites.plant(code), null, new RectF(178, 292, 302, 416), p);
+        text(c, "Уровень " + lv + " / " + MAX_PLANT_LEVEL, VW / 2f, 442, 18,
+                Sprites.GOLD, Paint.Align.CENTER);
+        for (int i = 0; i < MAX_PLANT_LEVEL; i++) {
+            float bx = 84 + i * 31;
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(i < lv ? Sprites.GOLD : 0xFF39456B);
+            c.drawRect(bx, 458, bx + 24, 468, p);
+        }
+        p.setStyle(Paint.Style.FILL);
+        text(c, "Атака " + plantAtk(code) + "   •   Здоровье " + plantHp(code),
+                VW / 2f, 494, 15, Sprites.TEXT, Paint.Align.CENTER);
+        int cost = upgradeCost(code);
+        if (lv < MAX_PLANT_LEVEL) {
+            text(c, "Аура: " + aura + " · Прокачка: " + cost, VW / 2f, 522, 14,
+                    aura >= cost ? Sprites.GREEN : Sprites.RED, Paint.Align.CENTER);
+            text(c, "+HP " + (5 + rar * 2) + " · +Атк " + (2 + rar) + " за уровень",
+                    VW / 2f, 544, 12, Sprites.MUTED, Paint.Align.CENTER);
+        } else {
+            text(c, "Максимальный уровень!", VW / 2f, 530, 17,
+                    Sprites.GOLD, Paint.Align.CENTER);
+        }
+        button(c, bUpgrade, lv < MAX_PLANT_LEVEL
+                        ? "ПРОКАЧАТЬ · " + cost + " АУРЫ" : "МАКС УРОВЕНЬ",
+                lv < MAX_PLANT_LEVEL && aura >= cost, Sprites.PURPLE);
+        button(c, bUpgradeClose, "ЗАКРЫТЬ", false, Sprites.GOLD);
+        p.setStyle(Paint.Style.FILL);
     }
 
     /** Выбор команды из коллекции — до четырёх растений перед ареной. */
@@ -1911,7 +2039,8 @@ public class GameView extends View {
             String nm = Sprites.plantName(codes[i]);
             if (nm.length() > 13) nm = nm.substring(0, 13);
             text(c, nm, x + 53, y + 120, 10, Sprites.TEXT, Paint.Align.CENTER);
-            text(c, "Атк " + plantAtk(codes[i]) + " · HP " + plantHp(codes[i]),
+            text(c, "Атк " + plantAtk(codes[i]) + " · HP " + plantHp(codes[i])
+                            + (plantLevel(codes[i]) > 0 ? " · +" + plantLevel(codes[i]) : ""),
                     x + 53, y + 141, 9, Sprites.GOLD, Paint.Align.CENTER);
             if (on) {
                 p.setStyle(Paint.Style.FILL);
@@ -2101,7 +2230,8 @@ public class GameView extends View {
                 "",
                 "6. Перед ареной выбери до 4",
                 "   растений. Враги зависят от",
-                "   команды и номера уровня.",
+                "   команды. Победа даёт ауру —",
+                "   прокачивай в коллекции.",
                 "",
                 "7. Блоки бьют рядом 3 в ряд:",
                 "   лёд/клетка — 1 удар, песок/",
@@ -2109,11 +2239,11 @@ public class GameView extends View {
                 "   колючки — 3, камень — 4.",
                 "   Чёрный блок стреляет в клетку."
         };
-        int y = 124;
+        int y = 122;
         for (String l : lines) {
             boolean numbered = l.length() > 1 && l.charAt(1) == '.';
             text(c, l, 32, y, 16, numbered ? Sprites.GOLD : Sprites.TEXT, Paint.Align.LEFT);
-            y += 24;
+            y += 23;
         }
         button(c, bBackLow, "ПОНЯТНО", true, Sprites.GOLD);
     }
