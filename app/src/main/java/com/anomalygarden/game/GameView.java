@@ -16,7 +16,7 @@ import java.util.Random;
 
 /** Вся игра: меню, уровни, «три в ряд», огород, коллекция, команда и арена ауры. */
 public class GameView extends View {
-    static final String VERSION = "1.3.1";
+    static final String VERSION = "1.3.2";
     static final int VW = 480, VH = 800;
     static final int SIZE = 7;
     static final int CELL = 52, GAP = 4, STRIDE = CELL + GAP;
@@ -28,9 +28,11 @@ public class GameView extends View {
     static final long WATER_COOLDOWN = 60000L;
 
     static final int BLOCK_ICE = 1, BLOCK_SAND = 2, BLOCK_FOSSIL = 3,
-            BLOCK_CAGE = 4, BLOCK_BLACK = 5;
+            BLOCK_CAGE = 4, BLOCK_BLACK = 5, BLOCK_STONE = 6,
+            BLOCK_VINE = 7, BLOCK_BRAMBLE = 8;
     static final String[] THEME_NAMES = {
-            "Классика", "Лёд", "Пески", "Окаменелости", "Клетки", "Тёмный блок", "Хаос"
+            "Классика", "Лёд", "Пески", "Окаменелости", "Клетки",
+            "Тёмный блок", "Камни", "Заросли", "Колючки", "Хаос"
     };
 
     enum Screen { MENU, LEVELS, GAME, GARDEN, COLLECT, HELP, ARENA_LEVELS, TEAM, BATTLE }
@@ -329,6 +331,7 @@ public class GameView extends View {
             }
             if (timer <= 0) {
                 int cleared = 0;
+                boolean[][] hit = new boolean[SIZE][SIZE];
                 for (int r = 0; r < SIZE; r++) {
                     for (int c = 0; c < SIZE; c++) {
                         if (!marked[r][c]) continue;
@@ -336,7 +339,18 @@ public class GameView extends View {
                         if (cell == null) continue;
                         cleared++;
                         if (cell.block == 0) cells[r][c] = null;
-                        else damageBlock(r, c, cell);
+                        else if (!hit[r][c]) { hit[r][c] = true; damageBlock(r, c, cell); }
+                    }
+                }
+                // Блок рядом с собранным рядом тоже получает удар (по одному за ряд).
+                for (int r = 0; r < SIZE; r++) {
+                    for (int c = 0; c < SIZE; c++) {
+                        if (hit[r][c]) continue;
+                        Cell cell = cells[r][c];
+                        if (cell == null || cell.block == 0) continue;
+                        boolean near = (r > 0 && marked[r - 1][c]) || (r + 1 < SIZE && marked[r + 1][c])
+                                || (c > 0 && marked[r][c - 1]) || (c + 1 < SIZE && marked[r][c + 1]);
+                        if (near) { hit[r][c] = true; damageBlock(r, c, cell); }
                     }
                 }
                 score += cleared * 10 * combo;
@@ -393,30 +407,58 @@ public class GameView extends View {
             case BLOCK_FOSSIL: return Sprites.BONE;
             case BLOCK_CAGE: return Sprites.PURPLE;
             case BLOCK_BLACK: return Sprites.INK;
+            case BLOCK_STONE: return 0xFF9AA3B2;
+            case BLOCK_VINE: return Sprites.GREEN;
+            case BLOCK_BRAMBLE: return Sprites.RED;
             default: return Sprites.TEXT;
         }
     }
 
-    /** Разбиваем блок, на котором собрали ряд. Чёрный блок не ломается — он стреляет. */
+    private String blockName(int b) {
+        switch (b) {
+            case BLOCK_ICE: return "Лёд";
+            case BLOCK_SAND: return "Песок";
+            case BLOCK_FOSSIL: return "Окаменелость";
+            case BLOCK_CAGE: return "Клетка";
+            case BLOCK_BLACK: return "Тёмный блок";
+            case BLOCK_STONE: return "Камень";
+            case BLOCK_VINE: return "Заросли";
+            case BLOCK_BRAMBLE: return "Колючки";
+            default: return "Блок";
+        }
+    }
+
+    /** Сколько рядов рядом надо собрать, чтобы разрушить блок. */
+    private int blockHpFor(int b) {
+        switch (b) {
+            case BLOCK_ICE: return 1;
+            case BLOCK_CAGE: return 1;
+            case BLOCK_SAND: return 2;
+            case BLOCK_VINE: return 2;
+            case BLOCK_FOSSIL: return 3;
+            case BLOCK_BRAMBLE: return 3;
+            case BLOCK_STONE: return 4;
+            default: return 1;
+        }
+    }
+
+    /** Разбиваем блок рядом собранным рядом. Чёрный блок не ломается — он стреляет. */
     private void damageBlock(int r, int c, Cell cell) {
         int b = cell.block;
         float cx = BX + c * STRIDE + CELL / 2f;
         float cy = BY + r * STRIDE + CELL / 2f;
         burst(cx, cy, blockColor(b));
         if (b == BLOCK_BLACK) return;
-        if (b == BLOCK_FOSSIL && cell.blockHp > 1) {
-            cell.blockHp--;
-            say("Окаменелость: " + cell.blockHp + " удара");
+        cell.blockHp--;
+        if (cell.blockHp > 0) {
+            say(blockName(b) + ": ещё " + cell.blockHp + " попадания");
             return;
         }
         cell.block = 0;
         cell.blockHp = 0;
         blocksLeft = Math.max(0, blocksLeft - 1);
-        score += 60;
-        if (b == BLOCK_ICE) say("Лёд разбит!");
-        else if (b == BLOCK_SAND) say("Песок развеян!");
-        else if (b == BLOCK_CAGE) say("Клетка открыта!");
-        else if (b == BLOCK_FOSSIL) say("Окаменелость разрушена!");
+        score += 40 + b * 10;
+        say(blockName(b) + " разрушен!");
     }
 
     /** Чёрный блок стреляет в случайную клетку, если ряд собран рядом с ним. */
@@ -444,22 +486,25 @@ public class GameView extends View {
     }
 
     private int themeFor(int lv) {
-        if (lv <= 5) return 0;
-        if (lv <= 10) return 1;
-        if (lv <= 15) return 2;
-        if (lv <= 20) return 3;
-        if (lv <= 25) return 4;
-        if (lv <= 31) return 5;
-        return 6;
+        if (lv <= 4) return 0;
+        if (lv <= 8) return 1;
+        if (lv <= 12) return 2;
+        if (lv <= 16) return 3;
+        if (lv <= 20) return 4;
+        if (lv <= 24) return 5;
+        if (lv <= 28) return 6;
+        if (lv <= 32) return 7;
+        if (lv <= 36) return 8;
+        return 9;
     }
 
     private int blocksFor(int lv) {
-        if (lv <= 5) return 0;
-        return Math.min(12, 2 + (lv - 6) / 3);
+        if (lv <= 4) return 0;
+        return Math.min(15, 3 + lv / 3);
     }
 
     private int blockTypeFor(int theme) {
-        if (theme == 6) return 1 + rnd.nextInt(5);
+        if (theme == 9) return 1 + rnd.nextInt(8);
         return theme;
     }
 
@@ -530,7 +575,7 @@ public class GameView extends View {
             Cell cell = cells[r][c];
             if (cell == null || cell.block != 0) continue;
             cell.block = blockTypeFor(theme);
-            cell.blockHp = cell.block == BLOCK_FOSSIL ? 2 + rnd.nextInt(2) : 1;
+            cell.blockHp = blockHpFor(cell.block);
             placed++;
         }
         blocksLeft = placed;
@@ -1581,8 +1626,6 @@ public class GameView extends View {
                 c.drawRect(x + 13, y + 10, x + 20, y + 15, p);
                 c.drawRect(x + 26, y + 21, x + 33, y + 27, p);
                 c.drawRect(x + 16, y + 27, x + 23, y + 33, p);
-                text(c, String.valueOf(cell.blockHp), x + CELL - 10, y + 14, 12,
-                        Sprites.GOLD, Paint.Align.CENTER);
                 break;
             case BLOCK_CAGE:
                 p.setColor(0xB0333B5E);
@@ -1608,8 +1651,51 @@ public class GameView extends View {
                 p.setColor(Sprites.GOLD);
                 c.drawRect(x + 22, y + 22, x + CELL - 22, y + CELL - 22, p);
                 break;
+            case BLOCK_STONE:
+                p.setColor(0xAA6E7788);
+                c.drawRect(x + 2, y + 2, x + CELL - 2, y + CELL - 2, p);
+                p.setColor(0xFF9AA3B2);
+                c.drawRect(x + 6, y + 6, x + CELL - 6, y + 24, p);
+                c.drawRect(x + 6, y + 28, x + 22, y + CELL - 6, p);
+                p.setColor(0xFF5C6472);
+                c.drawRect(x + 26, y + 28, x + CELL - 6, y + CELL - 6, p);
+                c.drawRect(x + 30, y + 10, x + 36, y + 16, p);
+                break;
+            case BLOCK_VINE:
+                p.setColor(0xAA2E6B3A);
+                c.drawRect(x + 2, y + 2, x + CELL - 2, y + CELL - 2, p);
+                p.setColor(Sprites.GREEN);
+                for (int k = 0; k < 4; k++) {
+                    float vx = x + 8 + k * 10;
+                    c.drawRect(vx, y + 6, vx + 4, y + CELL - 6, p);
+                    c.drawRect(vx, y + 14 + (k % 2) * 8, vx + 12, y + 18 + (k % 2) * 8, p);
+                }
+                p.setColor(0xFFB8F58C);
+                c.drawRect(x + 12, y + 8, x + 18, y + 13, p);
+                c.drawRect(x + 32, y + 28, x + 38, y + 33, p);
+                break;
+            case BLOCK_BRAMBLE:
+                p.setColor(0xAA5E2038);
+                c.drawRect(x + 2, y + 2, x + CELL - 2, y + CELL - 2, p);
+                p.setColor(Sprites.RED);
+                for (int k = 0; k < 3; k++) {
+                    float sx = x + 10 + k * 13;
+                    c.drawRect(sx, y + 8, sx + 4, y + CELL - 8, p);
+                    c.drawRect(sx - 4, y + 12, sx + 8, y + 16, p);
+                    c.drawRect(sx - 4, y + CELL - 16, sx + 8, y + CELL - 12, p);
+                }
+                p.setColor(0xFFFFC2D0);
+                c.drawRect(x + 23, y + 22, x + 29, y + 28, p);
+                break;
             default:
                 break;
+        }
+        if (cell.block != BLOCK_BLACK && cell.blockHp > 1) {
+            p.setColor(0xDD0B0F1A);
+            c.drawRoundRect(new RectF(x + CELL - 24, y + CELL - 22,
+                    x + CELL - 2, y + CELL - 2), 5, 5, p);
+            text(c, String.valueOf(cell.blockHp), x + CELL - 13, y + CELL - 7, 13,
+                    Sprites.GOLD, Paint.Align.CENTER);
         }
         p.setStyle(Paint.Style.FILL);
     }
@@ -1998,36 +2084,36 @@ public class GameView extends View {
         text(c, "КАК ИГРАТЬ", VW / 2f, 64, 28, Sprites.TEXT, Paint.Align.CENTER);
         button(c, bBackTop, "←", false, Sprites.GOLD);
         String[] lines = {
-                "1. Меняй соседние пиксели,",
-                "   чтобы собрать ряд из трёх.",
+                "1. Меняй соседние фишки —",
+                "   собери три в ряд.",
                 "",
-                "2. За каждый пройденный",
-                "   уровень — 1 семя.",
+                "2. За пройденный уровень — 1 семя.",
                 "",
-                "3. В огороде посади семя и",
-                "   поливай раз в минуту.",
-                "   Три полива — растение!",
+                "3. В огороде сажай семя, поливай",
+                "   раз в минуту. Три полива —",
+                "   новое растение!",
                 "",
-                "4. Растения бывают 4 rarity:",
-                "   обычные, редкие, эпические",
-                "   и легендарные. Собирай их!",
+                "4. Четыре редкости: обычная,",
+                "   редкая, эпическая, легендарная.",
                 "",
-                "5. Коллекцию можно листать",
-                "   свайпом или кнопками ↑↓.",
+                "5. Коллекцию листай свайпом",
+                "   или стрелками ↑↓.",
                 "",
                 "6. Перед ареной выбери до 4",
-                "   растений. Сила врагов зависит",
-                "   от команды и уровня.",
+                "   растений. Враги зависят от",
+                "   команды и номера уровня.",
                 "",
-                "7. Лёд, песок, окаменелости,",
-                "   клетки и чёрный блок: рядом",
-                "   с ним ряд стреляет в клетку!"
+                "7. Блоки бьют рядом 3 в ряд:",
+                "   лёд/клетка — 1 удар, песок/",
+                "   заросли — 2, окаменелость/",
+                "   колючки — 3, камень — 4.",
+                "   Чёрный блок стреляет в клетку."
         };
-        int y = 130;
+        int y = 124;
         for (String l : lines) {
             boolean numbered = l.length() > 1 && l.charAt(1) == '.';
             text(c, l, 32, y, 16, numbered ? Sprites.GOLD : Sprites.TEXT, Paint.Align.LEFT);
-            y += 26;
+            y += 24;
         }
         button(c, bBackLow, "ПОНЯТНО", true, Sprites.GOLD);
     }
