@@ -49,19 +49,19 @@ def make(size):
     rows = bytearray()
     for y in range(16):
         row = bytearray()
+        for x in range(16):
+            rgba = PAL[ART[y][x]]
+            row += bytes(rgba) * scale
         for rep in range(scale):
-            for x in range(16):
-                rgba = PAL[ART[y][x]]
-                row += bytes(rgba) * scale
-        rows += b"\x00" + bytes(row)
+            rows += b"\x00" + bytes(row)
     header = struct.pack(">IIBBBBB", size, size, 8, 6, 0, 0, 0)
     return (b"\x89PNG\r\n\x1a\n" + png_chunk(b"IHDR", header) +
             png_chunk(b"IDAT", zlib.compress(bytes(rows), 9)) +
             png_chunk(b"IEND", b""))
 
 
-for folder, size in (("mipmap-mdpi", 48), ("mipmap-hdpi", 72),
-                     ("mipmap-xhdpi", 96), ("mipmap-xxhdpi", 144)):
+for folder, size in (("mipmap-mdpi", 48), ("mipmap-hdpi", 64),
+                     ("mipmap-xhdpi", 96), ("mipmap-xxhdpi", 128)):
     d = ROOT / "app/src/main/res" / folder
     d.mkdir(parents=True, exist_ok=True)
     (d / "ic_launcher.png").write_bytes(make(size))
