@@ -16,7 +16,7 @@ import java.util.Random;
 
 /** Вся игра: меню, уровни, «три в ряд», огород и коллекция. */
 public class GameView extends View {
-    static final String VERSION = "1.0.0";
+    static final String VERSION = "1.1.0";
     static final int VW = 480, VH = 800;
     static final int SIZE = 7;
     static final int CELL = 52, GAP = 4, STRIDE = CELL + GAP;

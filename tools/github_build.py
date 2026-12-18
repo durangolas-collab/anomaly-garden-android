@@ -111,7 +111,7 @@ def main():
     status = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT,
                             capture_output=True, text=True).stdout
     if status.strip():
-        r = run(["git", "commit", "-m", "Build Anomaly Garden v1.0.0"], cwd=ROOT, check=False)
+        r = run(["git", "commit", "-m", "Build Anomaly Garden v1.1.0"], cwd=ROOT, check=False)
         if r.returncode != 0:
             print(redact(r.stdout[-500:] + r.stderr[-500:]))
 
@@ -200,8 +200,10 @@ def main():
         print(f"Артефакт: {target_dir}", flush=True)
 
     for apk in sorted(OUT.rglob("*.apk")):
-        shutil.copy2(apk, OUT / apk.name)
-        print(f"APK: {OUT / apk.name} ({apk.stat().st_size} bytes)", flush=True)
+        dst = OUT / apk.name
+        if apk.resolve() != dst.resolve():
+            shutil.copy2(apk, dst)
+        print(f"APK: {dst} ({apk.stat().st_size} bytes)", flush=True)
     print("Готово", flush=True)
 
 
