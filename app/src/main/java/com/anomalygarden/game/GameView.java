@@ -14,23 +14,32 @@ import android.view.View;
 import java.util.ArrayList;
 import java.util.Random;
 
-/** Вся игра: меню, уровни, «три в ряд», огород, коллекция и арена ауры. */
+/** Вся игра: меню, уровни, «три в ряд», огород, коллекция, команда и арена ауры. */
 public class GameView extends View {
-    static final String VERSION = "1.2.0";
+    static final String VERSION = "1.3.0";
     static final int VW = 480, VH = 800;
     static final int SIZE = 7;
     static final int CELL = 52, GAP = 4, STRIDE = CELL + GAP;
     static final int BX = (VW - (SIZE * CELL + (SIZE - 1) * GAP)) / 2;
     static final int BY = 185;
-    static final int MAX_LEVEL = 24;
+    static final int MAX_LEVEL = 40;
     static final int MAX_ARENA_LEVEL = 10;
+    static final int TEAM_SIZE = 4;
     static final long WATER_COOLDOWN = 60000L;
 
-    enum Screen { MENU, LEVELS, GAME, GARDEN, COLLECT, HELP, ARENA_LEVELS, BATTLE }
+    static final int BLOCK_ICE = 1, BLOCK_SAND = 2, BLOCK_FOSSIL = 3,
+            BLOCK_CAGE = 4, BLOCK_BLACK = 5;
+    static final String[] THEME_NAMES = {
+            "Классика", "Лёд", "Пески", "Окаменелости", "Клетки", "Тёмный блок", "Хаос"
+    };
+
+    enum Screen { MENU, LEVELS, GAME, GARDEN, COLLECT, HELP, ARENA_LEVELS, TEAM, BATTLE }
     enum Phase { IDLE, SWAP, SWAPBACK, CLEAR, FALL, WIN, LOSE }
 
     static final class Cell {
         int type;
+        int block = 0;
+        int blockHp = 0;
         float px, py;
         float scale = 1f;
 
@@ -102,6 +111,9 @@ public class GameView extends View {
     private int[] plotPlants = new int[6];
     private long[] plotWaterAt = new long[6];
     private String collection = "";
+    private String teamSaved = "";
+    private int blocksLeft = 0;
+    private int blackShotFlash = 0;
     private int plotAnim = 0, seedFlash = 0, waterPulse = 0, auraFlash = 0;
     private int lastSeeds = -1, lastAura = -1;
     private String toast = "";
@@ -122,6 +134,7 @@ public class GameView extends View {
     private final float[] treeH = new float[14];
 
     private float collectScroll = 0f;
+    private float teamScroll = 0f;
     private float lastTouchY = 0f, downY = 0f;
     private boolean dragging = false;
     private RectF pressed = null;
@@ -144,6 +157,10 @@ public class GameView extends View {
     private final RectF bBattleNext = new RectF(60, 470, 226, 524);
     private final RectF bBattleAgain = new RectF(254, 470, 420, 524);
     private final RectF bBattleMenu = new RectF(120, 536, 360, 590);
+    private final RectF bArenaTeam = new RectF(96, 620, 384, 676);
+    private final RectF bTeamUp = new RectF(20, 702, 92, 754);
+    private final RectF bTeamGo = new RectF(104, 702, 376, 754);
+    private final RectF bTeamDown = new RectF(388, 702, 460, 754);
 
     public GameView(Context ctx) {
         super(ctx);
@@ -191,6 +208,7 @@ public class GameView extends View {
             }
         }
         collection = prefs.getString("collection", "");
+        teamSaved = prefs.getString("team", "");
     }
 
     private void readInts(String key, int[] dst) {
@@ -219,6 +237,7 @@ public class GameView extends View {
                 .putString("plotPlants", pp.toString())
                 .putString("waterAt", wa.toString())
                 .putString("collection", collection)
+                .putString("team", teamSaved)
                 .apply();
     }
 
@@ -248,6 +267,14 @@ public class GameView extends View {
         if (plotAnim > 0) plotAnim -= 16;
         if (seedFlash > 0) seedFlash -= 16;
         if (auraFlash > 0) auraFlash -= 16;
+        if (blackShotFlash > 0) blackShotFlash -= 16;
+        if (blackShotFlash > 0 && blackShotFlash % 64 < 16) {
+            int r = rnd.nextInt(SIZE), cc = rnd.nextInt(SIZE);
+            Cell target = cells[r][cc];
+            if (target != null && target.block == 0) {
+                burst(BX + cc * STRIDE + CELL / 2f, BY + r * STRIDE + CELL / 2f, Sprites.PURPLE);
+            }
+        }
         if (seeds != lastSeeds) { lastSeeds = seeds; seedFlash = 420; }
         if (aura != lastAura) { lastAura = aura; auraFlash = 500; }
         for (int i = particles.size() - 1; i >= 0; i--) {
@@ -296,14 +323,24 @@ public class GameView extends View {
             timer -= 16;
             for (int r = 0; r < SIZE; r++) {
                 for (int c = 0; c < SIZE; c++) {
-                    if (marked[r][c] && cells[r][c] != null) cells[r][c].scale -= 0.075f;
+                    if (marked[r][c] && cells[r][c] != null && cells[r][c].block == 0)
+                        cells[r][c].scale -= 0.075f;
                 }
             }
             if (timer <= 0) {
-                score += countMarked() * 10 * combo;
-                for (int r = 0; r < SIZE; r++)
-                    for (int c = 0; c < SIZE; c++)
-                        if (marked[r][c]) cells[r][c] = null;
+                int cleared = 0;
+                for (int r = 0; r < SIZE; r++) {
+                    for (int c = 0; c < SIZE; c++) {
+                        if (!marked[r][c]) continue;
+                        Cell cell = cells[r][c];
+                        if (cell == null) continue;
+                        cleared++;
+                        if (cell.block == 0) cells[r][c] = null;
+                        else damageBlock(r, c, cell);
+                    }
+                }
+                score += cleared * 10 * combo;
+                resolveBlackShots();
                 applyGravity();
                 phase = Phase.FALL;
                 timer = 220;
@@ -349,6 +386,83 @@ public class GameView extends View {
         return n;
     }
 
+    private int blockColor(int b) {
+        switch (b) {
+            case BLOCK_ICE: return Sprites.CYAN;
+            case BLOCK_SAND: return Sprites.GOLD;
+            case BLOCK_FOSSIL: return Sprites.BONE;
+            case BLOCK_CAGE: return Sprites.PURPLE;
+            case BLOCK_BLACK: return Sprites.INK;
+            default: return Sprites.TEXT;
+        }
+    }
+
+    /** Разбиваем блок, на котором собрали ряд. Чёрный блок не ломается — он стреляет. */
+    private void damageBlock(int r, int c, Cell cell) {
+        int b = cell.block;
+        float cx = BX + c * STRIDE + CELL / 2f;
+        float cy = BY + r * STRIDE + CELL / 2f;
+        burst(cx, cy, blockColor(b));
+        if (b == BLOCK_BLACK) return;
+        if (b == BLOCK_FOSSIL && cell.blockHp > 1) {
+            cell.blockHp--;
+            say("Окаменелость: " + cell.blockHp + " удара");
+            return;
+        }
+        cell.block = 0;
+        cell.blockHp = 0;
+        blocksLeft = Math.max(0, blocksLeft - 1);
+        score += 60;
+        if (b == BLOCK_ICE) say("Лёд разбит!");
+        else if (b == BLOCK_SAND) say("Песок развеян!");
+        else if (b == BLOCK_CAGE) say("Клетка открыта!");
+        else if (b == BLOCK_FOSSIL) say("Окаменелость разрушена!");
+    }
+
+    /** Чёрный блок стреляет в случайную клетку, если ряд собран рядом с ним. */
+    private void resolveBlackShots() {
+        for (int r = 0; r < SIZE; r++) {
+            for (int c = 0; c < SIZE; c++) {
+                Cell cell = cells[r][c];
+                if (cell == null || cell.block != BLOCK_BLACK) continue;
+                boolean near = marked[r][c]
+                        || (r > 0 && marked[r - 1][c]) || (r + 1 < SIZE && marked[r + 1][c])
+                        || (c > 0 && marked[r][c - 1]) || (c + 1 < SIZE && marked[r][c + 1]);
+                if (!near) continue;
+                for (int tries = 0; tries < 30; tries++) {
+                    int tr = rnd.nextInt(SIZE), tc = rnd.nextInt(SIZE);
+                    Cell t = cells[tr][tc];
+                    if (t == null || t.block != 0) continue;
+                    burst(BX + tc * STRIDE + CELL / 2f, BY + tr * STRIDE + CELL / 2f, Sprites.PURPLE);
+                    cells[tr][tc] = null;
+                    blackShotFlash = 260;
+                    say("Чёрный блок выстрелил!");
+                    break;
+                }
+            }
+        }
+    }
+
+    private int themeFor(int lv) {
+        if (lv <= 5) return 0;
+        if (lv <= 10) return 1;
+        if (lv <= 15) return 2;
+        if (lv <= 20) return 3;
+        if (lv <= 25) return 4;
+        if (lv <= 31) return 5;
+        return 6;
+    }
+
+    private int blocksFor(int lv) {
+        if (lv <= 5) return 0;
+        return Math.min(12, 2 + (lv - 6) / 3);
+    }
+
+    private int blockTypeFor(int theme) {
+        if (theme == 6) return 1 + rnd.nextInt(5);
+        return theme;
+    }
+
     private void finishTurn() {
         if (score >= target) {
             seeds += 1;
@@ -365,8 +479,8 @@ public class GameView extends View {
 
     // ----------поле----------
 
-    private int targetFor(int lv) { return 650 + (lv - 1) * 280; }
-    private int movesFor(int lv) { return 25 - Math.min(9, (lv - 1) / 2); }
+    private int targetFor(int lv) { return 450 + (lv - 1) * 55; }
+    private int movesFor(int lv) { return Math.max(20, 32 - (lv - 1) / 4); }
 
     private void startLevel(int lv) {
         level = Math.max(1, Math.min(MAX_LEVEL, lv));
@@ -401,24 +515,49 @@ public class GameView extends View {
                     cells[r][c] = new Cell(t, c, r);
                 }
             }
+            placeBlocks();
             guard++;
-        } while (!hasMove() && guard < 40);
+        } while (!hasMove() && guard < 60);
+    }
+
+    /** Блоки уровней: лёд, песок, окаменелости, клетки, чёрный блок и их смесь. */
+    private void placeBlocks() {
+        int nb = blocksFor(level);
+        int theme = themeFor(level);
+        int placed = 0, guard = 0;
+        while (placed < nb && guard++ < 200) {
+            int r = rnd.nextInt(SIZE), c = rnd.nextInt(SIZE);
+            Cell cell = cells[r][c];
+            if (cell == null || cell.block != 0) continue;
+            cell.block = blockTypeFor(theme);
+            cell.blockHp = cell.block == BLOCK_FOSSIL ? 2 + rnd.nextInt(2) : 1;
+            placed++;
+        }
+        blocksLeft = placed;
     }
 
     private boolean hasMove() {
         for (int r = 0; r < SIZE; r++) {
             for (int c = 0; c < SIZE; c++) {
+                Cell a = cells[r][c];
+                if (a == null || a.block != 0) continue;
                 if (c + 1 < SIZE) {
-                    swapRefs(r, c, r, c + 1);
-                    boolean ok = findMatches() > 0;
-                    swapRefs(r, c, r, c + 1);
-                    if (ok) return true;
+                    Cell b = cells[r][c + 1];
+                    if (b != null && b.block == 0) {
+                        swapRefs(r, c, r, c + 1);
+                        boolean ok = findMatches() > 0;
+                        swapRefs(r, c, r, c + 1);
+                        if (ok) return true;
+                    }
                 }
                 if (r + 1 < SIZE) {
-                    swapRefs(r, c, r + 1, c);
-                    boolean ok = findMatches() > 0;
-                    swapRefs(r, c, r + 1, c);
-                    if (ok) return true;
+                    Cell b = cells[r + 1][c];
+                    if (b != null && b.block == 0) {
+                        swapRefs(r, c, r + 1, c);
+                        boolean ok = findMatches() > 0;
+                        swapRefs(r, c, r + 1, c);
+                        if (ok) return true;
+                    }
                 }
             }
         }
@@ -556,6 +695,51 @@ public class GameView extends View {
 
     private void say(String s) { toast = s; toastT = 2200; }
 
+    // ----------команда----------
+
+    private int[] teamCodes() {
+        if (teamSaved.isEmpty()) return new int[0];
+        String[] parts = teamSaved.split(",");
+        ArrayList<Integer> list = new ArrayList<>();
+        for (String s : parts) {
+            try { list.add(Integer.parseInt(s)); } catch (Exception ignored) {}
+        }
+        int[] out = new int[list.size()];
+        for (int i = 0; i < out.length; i++) out[i] = list.get(i);
+        return out;
+    }
+
+    private boolean isSelected(int code) {
+        for (int c : teamCodes()) if (c == code) return true;
+        return false;
+    }
+
+    private void toggleTeam(int code) {
+        ArrayList<Integer> list = new ArrayList<>();
+        for (int c : teamCodes()) list.add(c);
+        if (list.contains(code)) {
+            list.remove(Integer.valueOf(code));
+        } else if (list.size() < TEAM_SIZE) {
+            list.add(code);
+        } else {
+            say("В команде не больше 4 растений");
+            return;
+        }
+        StringBuilder sb = new StringBuilder();
+        for (int i = 0; i < list.size(); i++) {
+            if (i > 0) sb.append(',');
+            sb.append(list.get(i));
+        }
+        teamSaved = sb.toString();
+        save();
+    }
+
+    private float clampTeamScroll(float v) {
+        int rows = (collectionCodes().length + 3) / 4;
+        float max = Math.max(0f, 200 + rows * 168f - 690f);
+        return Math.max(0f, Math.min(max, v));
+    }
+
     // ----------арена и бои----------
 
     private int plantHp(int code) {
@@ -578,36 +762,38 @@ public class GameView extends View {
         enemies.clear();
         particles.clear();
 
-        int[] codes = collectionCodes();
-        int[] pow = new int[codes.length];
-        for (int i = 0; i < codes.length; i++) pow[i] = plantPower(codes[i]);
-        for (int i = 0; i < codes.length; i++) {
-            for (int j = 0; j < codes.length - 1 - i; j++) {
-                if (pow[j] < pow[j + 1]) {
-                    int tp2 = pow[j]; pow[j] = pow[j + 1]; pow[j + 1] = tp2;
-                    int tc = codes[j]; codes[j] = codes[j + 1]; codes[j + 1] = tc;
-                }
-            }
+        int[] codes = teamCodes();
+        if (codes.length == 0) codes = collectionCodes();
+        if (codes.length > TEAM_SIZE) {
+            int[] cut = new int[TEAM_SIZE];
+            System.arraycopy(codes, 0, cut, 0, TEAM_SIZE);
+            codes = cut;
         }
-        int n = Math.min(3, codes.length);
-        for (int i = 0; i < n; i++) {
+        for (int i = 0; i < codes.length; i++) {
             Fighter f = new Fighter(codes[i], false, plantHp(codes[i]), plantAtk(codes[i]));
-            f.x = 90 + i * 150f;
-            f.y = 560f;
+            f.x = 66 + i * 116f;
+            f.y = 558f;
             team.add(f);
         }
         if (team.isEmpty()) {
-            say("Сначала вырасти растение в огороде!");
-            screen = Screen.ARENA_LEVELS;
+            say("Сначала вырасти растение и выбрать команду!");
+            screen = Screen.TEAM;
             return;
         }
 
+        // Сила врагов подстраивается под выбранную команду и номер уровня.
+        int avgHp = 0, avgAtk = 0;
+        for (Fighter f : team) { avgHp += f.maxHp; avgAtk += f.atk; }
+        avgHp /= team.size();
+        avgAtk /= team.size();
         int count = 1 + Math.min(2, (battleLevel - 1) / 3);
         for (int i = 0; i < count; i++) {
             int rar = Math.min(3, (battleLevel - 1) / 3 + (battleLevel > 3 && i == count - 1 ? 1 : 0));
             int code = rnd.nextInt(1 << 13) | (rar << 13) | (1 << 8);
-            int hp = 22 + battleLevel * 10 + rar * 8 + rnd.nextInt(7);
-            int atk = 4 + battleLevel * 2 + rar;
+            int hp = Math.max(12, (int) (avgHp * (0.75f + battleLevel * 0.11f)))
+                    + rar * 6 + rnd.nextInt(6);
+            int atk = Math.max(3, (int) (avgAtk * (0.55f + battleLevel * 0.085f))) + rar;
+            if (i == count - 1 && count > 1) { hp = (int) (hp * 1.25f); atk += 2; }
             Fighter e = new Fighter(code, true, hp, atk);
             e.x = 240 + (i - (count - 1) / 2f) * 132f;
             e.y = 210f;
@@ -737,10 +923,12 @@ public class GameView extends View {
             dragging = false;
             dispatchDown(x, y);
         } else if (action == MotionEvent.ACTION_MOVE) {
-            if (screen == Screen.COLLECT) {
+            if (screen == Screen.COLLECT || screen == Screen.TEAM) {
                 if (Math.abs(y - downY) > 8) dragging = true;
                 if (dragging) {
-                    collectScroll = clampScroll(collectScroll - (y - lastTouchY));
+                    if (screen == Screen.TEAM)
+                        teamScroll = clampTeamScroll(teamScroll - (y - lastTouchY));
+                    else collectScroll = clampScroll(collectScroll - (y - lastTouchY));
                     lastTouchY = y;
                 }
             }
@@ -769,7 +957,8 @@ public class GameView extends View {
                 break;
             case GARDEN: rects = new RectF[]{bBackTop, bToCollect}; break;
             case COLLECT: rects = new RectF[]{bBackTop, bBackLow, bScrollUp, bScrollDown}; break;
-            case ARENA_LEVELS: rects = new RectF[]{bBackTop, bBackLow}; break;
+            case TEAM: rects = new RectF[]{bBackTop, bTeamUp, bTeamGo, bTeamDown}; break;
+            case ARENA_LEVELS: rects = new RectF[]{bBackTop, bBackLow, bArenaTeam}; break;
             case BATTLE:
                 if (battlePhase == 2) rects = new RectF[]{bBackTop, bBattleNext, bBattleAgain, bBattleMenu};
                 else if (battlePhase == 3) rects = new RectF[]{bBackTop, bBattleAgain, bBattleMenu};
@@ -785,7 +974,7 @@ public class GameView extends View {
         switch (screen) {
             case MENU:
                 if (bPlay.contains(x, y)) screen = Screen.LEVELS;
-                else if (bArena.contains(x, y)) screen = Screen.ARENA_LEVELS;
+                else if (bArena.contains(x, y)) { screen = Screen.TEAM; teamScroll = 0; }
                 else if (bGarden.contains(x, y)) screen = Screen.GARDEN;
                 else if (bCollect.contains(x, y)) { screen = Screen.COLLECT; collectScroll = 0; }
                 else if (bHelp.contains(x, y)) screen = Screen.HELP;
@@ -835,11 +1024,40 @@ public class GameView extends View {
                     }
                 }
                 break;
+            case TEAM:
+                if (bBackTop.contains(x, y)) { screen = Screen.MENU; break; }
+                if (bTeamUp.contains(x, y)) {
+                    teamScroll = clampTeamScroll(teamScroll - 168);
+                    break;
+                }
+                if (bTeamDown.contains(x, y)) {
+                    teamScroll = clampTeamScroll(teamScroll + 168);
+                    break;
+                }
+                if (bTeamGo.contains(x, y)) {
+                    if (teamCodes().length == 0) say("Выбери хотя бы одно растение!");
+                    else screen = Screen.ARENA_LEVELS;
+                    break;
+                }
+                if (!dragging) {
+                    float cy = y + teamScroll;
+                    if (cy >= 200) {
+                        int row = (int) ((cy - 200) / 168f);
+                        int col = (int) ((x - 22) / 114f);
+                        if (col >= 0 && col < 4) {
+                            int idx = row * 4 + col;
+                            int[] codes = collectionCodes();
+                            if (idx >= 0 && idx < codes.length) toggleTeam(codes[idx]);
+                        }
+                    }
+                }
+                break;
             case ARENA_LEVELS:
                 if (bBackTop.contains(x, y) || bBackLow.contains(x, y)) {
                     screen = Screen.MENU;
                     break;
                 }
+                if (bArenaTeam.contains(x, y)) { screen = Screen.TEAM; teamScroll = 0; break; }
                 for (int i = 0; i < MAX_ARENA_LEVEL; i++) {
                     RectF r = arenaRect(i);
                     if (r.contains(x, y)) {
@@ -891,6 +1109,12 @@ public class GameView extends View {
         int c = (int) ((x - BX) / STRIDE);
         int r = (int) ((y - BY) / STRIDE);
         if (r < 0 || c < 0 || r >= SIZE || c >= SIZE) return;
+        Cell tapped = cells[r][c];
+        if (tapped == null || tapped.block != 0) {
+            selR = selC = -1;
+            if (tapped != null) say("Этот блок менять нельзя — собери ряд рядом");
+            return;
+        }
         if (selR < 0) {
             selR = r; selC = c;
         } else if (selR == r && selC == c) {
@@ -921,6 +1145,7 @@ public class GameView extends View {
             case COLLECT: drawCollect(c); break;
             case HELP: drawHelp(c); break;
             case ARENA_LEVELS: drawArenaLevels(c); break;
+            case TEAM: drawTeam(c); break;
             case BATTLE: drawBattle(c); break;
         }
         for (Particle q : particles) {
@@ -1127,10 +1352,41 @@ public class GameView extends View {
                 Sprites.TEXT, Paint.Align.CENTER);
     }
 
+    /** Уровни идут змейкой слева направо, как цепочка из звеньев. */
     private RectF levelRect(int i) {
-        int col = i % 4, row = i / 4;
-        float x = 54 + col * 96, y = 160 + row * 94;
-        return new RectF(x, y, x + 84, y + 82);
+        int row = i / 8, step = i % 8;
+        int col = (row % 2 == 0) ? step : (7 - step);
+        float x = 24 + col * 55, y = 158 + row * 106;
+        return new RectF(x, y, x + 48, y + 48);
+    }
+
+    private void drawChain(Canvas c) {
+        for (int i = 0; i < MAX_LEVEL - 1; i++) {
+            RectF a = levelRect(i), b = levelRect(i + 1);
+            float x1 = a.centerX(), y1 = a.centerY();
+            float x2 = b.centerX(), y2 = b.centerY();
+            boolean lit = i + 2 <= unlocked;
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeWidth(8);
+            p.setColor(0xFF0B0F1A);
+            c.drawLine(x1, y1, x2, y2, p);
+            p.setStrokeWidth(4);
+            p.setColor(lit ? Sprites.GOLD : 0xFF39456B);
+            c.drawLine(x1, y1, x2, y2, p);
+            float dx = x2 - x1, dy = y2 - y1;
+            float len = (float) Math.sqrt(dx * dx + dy * dy);
+            int links = Math.max(1, (int) (len / 9));
+            p.setStrokeWidth(2);
+            p.setColor(lit ? 0xFFF6E7A8 : 0xFF232D4B);
+            for (int k = 1; k < links; k++) {
+                float t = k / (float) links;
+                float mx = x1 + dx * t, my = y1 + dy * t;
+                float px2 = -dy / len * 4, py2 = dx / len * 4;
+                c.drawLine(mx - px2, my - py2, mx + px2, my + py2, p);
+            }
+        }
+        p.setStyle(Paint.Style.FILL);
+        p.setStrokeWidth(1);
     }
 
     private void drawLevels(Canvas c) {
@@ -1141,6 +1397,7 @@ public class GameView extends View {
         text(c, "1 семя за уровень", 430, 101, 14, Sprites.GOLD, Paint.Align.RIGHT);
         button(c, bBackTop, "←", false, Sprites.GOLD);
 
+        drawChain(c);
         for (int i = 0; i < MAX_LEVEL; i++) {
             RectF r = levelRect(i);
             boolean open = i + 1 <= unlocked;
@@ -1152,14 +1409,17 @@ public class GameView extends View {
                 p.setColor(0xB00B0F1A);
                 c.drawRoundRect(r, 9, 9, p);
                 c.drawBitmap(Sprites.lockIcon, null,
-                        new RectF(r.centerX() - 13, r.centerY() - 20,
-                                r.centerX() + 13, r.centerY() + 6), p);
+                        new RectF(r.centerX() - 10, r.centerY() - 16,
+                                r.centerX() + 10, r.centerY() + 4), p);
                 p.setStyle(Paint.Style.FILL);
             } else if (current) {
                 c.drawBitmap(Sprites.starIcon, null,
-                        new RectF(r.right - 24, r.top + 2, r.right - 6, r.top + 20), p);
+                        new RectF(r.right - 17, r.top + 1, r.right - 3, r.top + 15), p);
             }
         }
+        int theme = themeFor(Math.max(1, unlocked));
+        text(c, "Цепочка: " + THEME_NAMES[theme] + " · лёд, пески, клетки, чёрный блок",
+                VW / 2f, 676, 12, Sprites.CYAN, Paint.Align.CENTER);
         panel(c, new RectF(40, 736, 440, 758), Sprites.PANEL2);
         p.setStyle(Paint.Style.FILL);
         p.setColor(Sprites.GREEN);
@@ -1226,7 +1486,14 @@ public class GameView extends View {
                     c.drawBitmap(Sprites.tiles[cell.type], null,
                             new RectF(x + off, y + off + bob, x + off + sz, y + off + sz + bob), p);
                 }
+                if (cell.block != 0) drawBlock(c, x, y, cell);
             }
+        }
+        if (blackShotFlash > 0) {
+            p.setStyle(Paint.Style.FILL);
+            p.setColor((Math.min(80, blackShotFlash / 4) << 24) | 0xB44DFF);
+            c.drawRect(BX - 10, BY - 10, BX + SIZE * STRIDE - GAP + 10,
+                    BY + SIZE * STRIDE - GAP + 10, p);
         }
         p.setStyle(Paint.Style.FILL);
         if (selR >= 0) {
@@ -1245,8 +1512,8 @@ public class GameView extends View {
 
         button(c, bGameBack, "МЕНЮ", false, Sprites.GOLD);
         button(c, bGameRetry, "ЗАНОВО", false, Sprites.PURPLE);
-        text(c, "Меняй соседние пиксели — собери ряд из трёх", VW / 2f, 704, 13,
-                Sprites.TEXT, Paint.Align.CENTER);
+        text(c, THEME_NAMES[themeFor(level)] + (blocksLeft > 0 ? " · Блоков: " + blocksLeft : ""),
+                VW / 2f, 704, 13, Sprites.TEXT, Paint.Align.CENTER);
         text(c, "v" + VERSION, VW / 2f, 782, 13, Sprites.MUTED, Paint.Align.CENTER);
 
         if (phase == Phase.WIN) {
@@ -1275,6 +1542,73 @@ public class GameView extends View {
             button(c, bGameRetry, "ЕЩЁ РАЗ", true, Sprites.GOLD);
             button(c, bGameBack, "В МЕНЮ", false, Sprites.PANEL2);
         }
+    }
+
+    /** Пиксельные накладки: лёд, песок, окаменелость, клетка, чёрный блок. */
+    private void drawBlock(Canvas c, float x, float y, Cell cell) {
+        p.setStyle(Paint.Style.FILL);
+        switch (cell.block) {
+            case BLOCK_ICE:
+                p.setColor(0xAA9FD8F0);
+                c.drawRect(x + 2, y + 2, x + CELL - 2, y + CELL - 2, p);
+                p.setColor(0x66FFFFFF);
+                c.drawRect(x + 4, y + 4, x + CELL - 4, y + 8, p);
+                p.setColor(0xCCE8FAFF);
+                c.drawRect(x + 9, y + 12, x + 12, y + CELL - 10, p);
+                c.drawRect(x + CELL - 13, y + 17, x + CELL - 10, y + CELL - 8, p);
+                c.drawRect(x + 18, y + 26, x + 34, y + 30, p);
+                break;
+            case BLOCK_SAND:
+                p.setColor(0xCCB98A54);
+                c.drawRect(x + 2, y + 2, x + CELL - 2, y + CELL - 2, p);
+                p.setColor(0x88E8C884);
+                for (int k = 0; k < 5; k++) {
+                    float dx = x + 8 + (k * 11) % (CELL - 16);
+                    float dy = y + 10 + (k * 17) % (CELL - 24);
+                    c.drawRect(dx, dy, dx + 3, dy + 3, p);
+                }
+                p.setColor(0xAA8A5A34);
+                c.drawRect(x + 2, y + CELL - 8, x + CELL - 2, y + CELL - 2, p);
+                break;
+            case BLOCK_FOSSIL:
+                p.setColor(0xD08B7A5A);
+                c.drawRect(x + 2, y + 2, x + CELL - 2, y + CELL - 2, p);
+                p.setColor(Sprites.BONE);
+                c.drawRect(x + 9, y + 15, x + CELL - 9, y + 21, p);
+                c.drawRect(x + 13, y + 10, x + 20, y + 15, p);
+                c.drawRect(x + 26, y + 21, x + 33, y + 27, p);
+                c.drawRect(x + 16, y + 27, x + 23, y + 33, p);
+                text(c, String.valueOf(cell.blockHp), x + CELL - 10, y + 14, 12,
+                        Sprites.GOLD, Paint.Align.CENTER);
+                break;
+            case BLOCK_CAGE:
+                p.setColor(0xB0333B5E);
+                c.drawRect(x + 2, y + 2, x + CELL - 2, y + CELL - 2, p);
+                p.setColor(Sprites.BONE);
+                for (int k = 0; k < 4; k++) {
+                    float bx = x + 9 + k * 11;
+                    c.drawRect(bx, y + 3, bx + 3, y + CELL - 3, p);
+                }
+                p.setColor(0xFFC9C9D8);
+                c.drawRect(x + 2, y + 10, x + CELL - 2, y + 13, p);
+                c.drawRect(x + 2, y + CELL - 14, x + CELL - 2, y + CELL - 11, p);
+                break;
+            case BLOCK_BLACK:
+                p.setColor(0xFF05070D);
+                c.drawRect(x + 1, y + 1, x + CELL - 1, y + CELL - 1, p);
+                p.setColor(0x66B44DFF);
+                c.drawRect(x + 4, y + 4, x + CELL - 4, y + CELL - 4, p);
+                p.setColor(0xFFD06AFF);
+                c.drawRect(x + 10, y + 10, x + CELL - 10, y + CELL - 10, p);
+                p.setColor(0xFF05070D);
+                c.drawRect(x + 16, y + 16, x + CELL - 16, y + CELL - 16, p);
+                p.setColor(Sprites.GOLD);
+                c.drawRect(x + 22, y + 22, x + CELL - 22, y + CELL - 22, p);
+                break;
+            default:
+                break;
+        }
+        p.setStyle(Paint.Style.FILL);
     }
 
     private RectF plotRect(int i) {
@@ -1440,6 +1774,71 @@ public class GameView extends View {
         button(c, bScrollDown, "↓", false, Sprites.CYAN);
     }
 
+    /** Выбор команды из коллекции — до четырёх растений перед ареной. */
+    private void drawTeam(Canvas c) {
+        panel(c, new RectF(20, 16, 460, 116), Sprites.GOLD);
+        text(c, "ВЫБОР КОМАНДЫ", VW / 2f, 54, 27, Sprites.TEXT, Paint.Align.CENTER);
+        text(c, "До 4 растений для арены", VW / 2f, 84, 13, Sprites.MUTED, Paint.Align.CENTER);
+        button(c, bBackTop, "←", false, Sprites.GOLD);
+
+        int[] sel = teamCodes();
+        for (int i = 0; i < TEAM_SIZE; i++) {
+            RectF slot = new RectF(24 + i * 114, 122, 24 + i * 114 + 100, 188);
+            panel(c, slot, i < sel.length
+                    ? Sprites.rarityColor(Sprites.rarityOf(sel[i])) : Sprites.PANEL2);
+            if (i < sel.length) {
+                c.drawBitmap(Sprites.plant(sel[i]), null,
+                        new RectF(slot.left + 22, slot.top + 2, slot.right - 22, slot.bottom - 6), p);
+                text(c, String.valueOf(i + 1), slot.left + 11, slot.top + 16, 12,
+                        Sprites.GOLD, Paint.Align.LEFT);
+            } else {
+                text(c, "?", slot.centerX(), slot.centerY() + 9, 26,
+                        Sprites.MUTED, Paint.Align.CENTER);
+            }
+        }
+        text(c, "В команде: " + sel.length + "/" + TEAM_SIZE, VW / 2f, 196, 11,
+                Sprites.GOLD, Paint.Align.CENTER);
+
+        c.save();
+        c.clipRect(10, 202, 470, 690);
+        c.translate(0, -teamScroll);
+        int[] codes = collectionCodes();
+        if (codes.length == 0) {
+            text(c, "Коллекция пуста", VW / 2f, 360, 24, Sprites.MUTED, Paint.Align.CENTER);
+            text(c, "Вырасти растения в огороде", VW / 2f, 400, 15,
+                    Sprites.TEXT, Paint.Align.CENTER);
+        }
+        for (int i = 0; i < codes.length; i++) {
+            int col = i % 4, row = i / 4;
+            float x = 22 + col * 114, y = 200 + row * 168;
+            int rar = Sprites.rarityOf(codes[i]);
+            int rc = Sprites.rarityColor(rar);
+            boolean on = isSelected(codes[i]);
+            panel(c, new RectF(x, y, x + 106, y + 150), on ? Sprites.GOLD : rc);
+            c.drawBitmap(Sprites.plant(codes[i]), null,
+                    new RectF(x + 14, y + 6, x + 92, y + 80), p);
+            c.drawBitmap(Sprites.gems[rar], null, new RectF(x + 6, y + 6, x + 26, y + 26), p);
+            text(c, Sprites.rarityName(rar), x + 53, y + 100, 11, rc, Paint.Align.CENTER);
+            String nm = Sprites.plantName(codes[i]);
+            if (nm.length() > 13) nm = nm.substring(0, 13);
+            text(c, nm, x + 53, y + 120, 10, Sprites.TEXT, Paint.Align.CENTER);
+            text(c, "Атк " + plantAtk(codes[i]) + " · HP " + plantHp(codes[i]),
+                    x + 53, y + 141, 9, Sprites.GOLD, Paint.Align.CENTER);
+            if (on) {
+                p.setStyle(Paint.Style.FILL);
+                p.setColor(Sprites.GOLD);
+                c.drawRoundRect(new RectF(x + 78, y + 4, x + 102, y + 26), 5, 5, p);
+                text(c, "OK", x + 90, y + 22, 10, Sprites.INK, Paint.Align.CENTER);
+                p.setStyle(Paint.Style.FILL);
+            }
+        }
+        c.restore();
+
+        button(c, bTeamUp, "↑", false, Sprites.CYAN);
+        button(c, bTeamGo, "К БОЯМ", true, Sprites.PURPLE);
+        button(c, bTeamDown, "↓", false, Sprites.CYAN);
+    }
+
     private RectF arenaRect(int i) {
         int col = i % 5, row = i / 5;
         float x = 24 + col * 88, y = 170 + row * 104;
@@ -1477,13 +1876,14 @@ public class GameView extends View {
 
         panel(c, new RectF(30, 392, 450, 564), Sprites.PANEL2);
         text(c, "Как устроена арена", VW / 2f, 424, 19, Sprites.GOLD, Paint.Align.CENTER);
-        text(c, "• Сражаются 3 сильнейших", 48, 456, 14, Sprites.TEXT, Paint.Align.LEFT);
-        text(c, "  растения из коллекции", 48, 478, 14, Sprites.TEXT, Paint.Align.LEFT);
+        text(c, "• Сражаются выбранные тобой", 48, 456, 14, Sprites.TEXT, Paint.Align.LEFT);
+        text(c, "  растения (до 4) из команды", 48, 478, 14, Sprites.TEXT, Paint.Align.LEFT);
         text(c, "• Тапни врага, чтобы бить", 48, 500, 14, Sprites.TEXT, Paint.Align.LEFT);
-        text(c, "• Победа даёт ауру и открывает", 48, 522, 14, Sprites.TEXT, Paint.Align.LEFT);
-        text(c, "  следующий, более трудный уровень", 48, 544, 14, Sprites.TEXT, Paint.Align.LEFT);
+        text(c, "• Сила врагов зависит от команды", 48, 522, 14, Sprites.TEXT, Paint.Align.LEFT);
+        text(c, "  и растёт с каждым уровнем", 48, 544, 14, Sprites.TEXT, Paint.Align.LEFT);
         text(c, "Растения лечатся перед каждым боем", VW / 2f, 590, 13,
                 Sprites.GREEN, Paint.Align.CENTER);
+        button(c, bArenaTeam, "ВЫБРАТЬ КОМАНДУ", false, Sprites.CYAN);
         button(c, bBackLow, "В МЕНЮ", false, Sprites.GOLD);
     }
 
@@ -1612,9 +2012,13 @@ public class GameView extends View {
                 "5. Коллекцию можно листать",
                 "   свайпом или кнопками ↑↓.",
                 "",
-                "6. В АРЕНЕ растения сражаются",
-                "   за ауру. Тапай по врагу.",
-                "   Сложность растёт с уровнем."
+                "6. Перед ареной выбери до 4",
+                "   растений. Сила врагов зависит",
+                "   от команды и уровня.",
+                "",
+                "7. Лёд, песок, окаменелости,",
+                "   клетки и чёрный блок: рядом",
+                "   с ним ряд стреляет в клетку!"
         };
         int y = 130;
         for (String l : lines) {

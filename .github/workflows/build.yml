@@ -64,7 +64,7 @@ jobs:
             > /dev/null 2>&1
           SRC=$(ls app/build/outputs/apk/release/*-unsigned.apk 2>/dev/null | head -1)
           if [ -z "$SRC" ]; then SRC=$(ls app/build/outputs/apk/release/*.apk | head -1); fi
-          OUT="app/build/outputs/apk/release/anomaly-garden-v1.2.0-universal.apk"
+          OUT="app/build/outputs/apk/release/anomaly-garden-v1.3.0-universal.apk"
           "$BT/apksigner" sign \
             --ks /tmp/anomaly-release.jks --ks-pass pass:android --key-pass pass:android \
             --v1-signing-enabled true --v2-signing-enabled true \
@@ -78,10 +78,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          APK="app/build/outputs/apk/release/anomaly-garden-v1.2.0-universal.apk"
-          gh release create v1.2.0 "$APK" --title "Аномальный Сад v1.2.0" \
+          APK="app/build/outputs/apk/release/anomaly-garden-v1.3.0-universal.apk"
+          gh release create v1.3.0 "$APK" --title "Аномальный Сад v1.3.0" \
             --notes "Пиксельный три-в-ряд с огородом аномальных растений." \
-            || gh release upload v1.2.0 "$APK" --clobber
+            || gh release upload v1.3.0 "$APK" --clobber
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
