@@ -16,17 +16,19 @@ import java.util.Random;
 
 /** Вся игра: меню, уровни, «три в ряд», огород, коллекция, команда и арена ауры. */
 public class GameView extends View {
-    static final String VERSION = "1.3.3";
+    static final String VERSION = "1.4.0";
     static final int VW = 480, VH = 800;
     static final int SIZE = 7;
     static final int CELL = 52, GAP = 4, STRIDE = CELL + GAP;
     static final int BX = (VW - (SIZE * CELL + (SIZE - 1) * GAP)) / 2;
     static final int BY = 185;
-    static final int MAX_LEVEL = 40;
-    static final int MAX_ARENA_LEVEL = 10;
+    static final int MAX_LEVEL = 500;
+    static final int MAX_ARENA_LEVEL = 150;
     static final int TEAM_SIZE = 4;
     static final int MAX_PLANT_LEVEL = 10;
     static final long WATER_COOLDOWN = 60000L;
+
+    static final int SPEC_NONE = 0, SPEC_H = 1, SPEC_V = 2, SPEC_BOMB = 3, SPEC_RAINBOW = 4;
 
     static final int BLOCK_ICE = 1, BLOCK_SAND = 2, BLOCK_FOSSIL = 3,
             BLOCK_CAGE = 4, BLOCK_BLACK = 5, BLOCK_STONE = 6,
@@ -43,6 +45,7 @@ public class GameView extends View {
         int type;
         int block = 0;
         int blockHp = 0;
+        int special = SPEC_NONE; // бустер: 4 в ряд / квадрат / 5 в ряд
         float px, py;
         float scale = 1f;
 
@@ -90,6 +93,7 @@ public class GameView extends View {
     private final Paint p;
     private final Paint tp;
     private final Random rnd = new Random();
+    private Random levelRnd = new Random();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private final Runnable ticker = new Runnable() {
         @Override public void run() {
@@ -109,6 +113,9 @@ public class GameView extends View {
     private int level = 1, score, moves, target;
     private int selR = -1, selC = -1;
     private int timer = 0, combo = 0;
+    private int makeSpecR = -1, makeSpecC = -1, makeSpec = SPEC_NONE;
+    private final ArrayList<int[]> pendingSpecs = new ArrayList<>(); // [r,c] бустеры к активации
+    private int rainbowTarget = -1;
     private int sw1r, sw1c, sw2r, sw2c;
     private int[] plots = new int[6];
     private int[] plotPlants = new int[6];
@@ -162,7 +169,7 @@ public class GameView extends View {
     private final RectF bBattleNext = new RectF(60, 470, 226, 524);
     private final RectF bBattleAgain = new RectF(254, 470, 420, 524);
     private final RectF bBattleMenu = new RectF(120, 536, 360, 590);
-    private final RectF bArenaTeam = new RectF(96, 620, 384, 676);
+    private final RectF bArenaTeam = new RectF(120, 700, 270, 748);
     private final RectF bTeamUp = new RectF(20, 702, 92, 754);
     private final RectF bTeamGo = new RectF(104, 702, 376, 754);
     private final RectF bTeamDown = new RectF(388, 702, 460, 754);
@@ -317,10 +324,12 @@ public class GameView extends View {
         if (phase == Phase.SWAP) {
             timer -= 16;
             if (timer <= 0) {
+                boolean triggered = maybeTriggerSwappedSpecials();
                 int n = findMatches();
-                if (n > 0) {
+                if (n > 0 || triggered) {
                     moves--;
                     combo = 1;
+                    if (n > 0) findSpecCreations();
                     spawnForMarked();
                     phase = Phase.CLEAR;
                     timer = 200;
@@ -343,18 +352,39 @@ public class GameView extends View {
             }
             if (timer <= 0) {
                 int cleared = 0;
+                int auraGain = 0;
                 boolean[][] hit = new boolean[SIZE][SIZE];
+                // Создаём бустеры на местах спец-комбинаций.
+                for (int[] sp : pendingSpecs) {
+                    int rr = sp[0], cc = sp[1], spec = sp[2];
+                    Cell cell = cells[rr][cc];
+                    if (cell == null || cell.block != 0) continue;
+                    cell.special = spec;
+                    cell.scale = 1f;
+                    marked[rr][cc] = false;
+                    burst(BX + cc * STRIDE + CELL / 2f, BY + rr * STRIDE + CELL / 2f, Sprites.GOLD);
+                    auraGain += 2; // за создание бустера
+                }
+                // Расширяем зону по уже отмеченным бустерам (цепная реакция).
+                auraGain += expandMarkedSpecials();
                 for (int r = 0; r < SIZE; r++) {
                     for (int c = 0; c < SIZE; c++) {
                         if (!marked[r][c]) continue;
                         Cell cell = cells[r][c];
                         if (cell == null) continue;
                         cleared++;
-                        if (cell.block == 0) cells[r][c] = null;
-                        else if (!hit[r][c]) { hit[r][c] = true; damageBlock(r, c, cell); }
+                        if (cell.block != 0) {
+                            if (!hit[r][c]) { hit[r][c] = true; damageBlock(r, c, cell); }
+                            continue;
+                        }
+                        if (cell.special != SPEC_NONE) {
+                            // использование бустера (аура уже учтена в expandMarkedSpecials)
+                            burst(BX + c * STRIDE + CELL / 2f, BY + r * STRIDE + CELL / 2f, Sprites.GOLD);
+                        }
+                        cells[r][c] = null;
                     }
                 }
-                // Блок рядом с собранным рядом тоже получает удар (по одному за ряд).
+                // Блок рядом с собранным рядом тоже получает удар.
                 for (int r = 0; r < SIZE; r++) {
                     for (int c = 0; c < SIZE; c++) {
                         if (hit[r][c]) continue;
@@ -366,6 +396,8 @@ public class GameView extends View {
                     }
                 }
                 score += cleared * 10 * combo;
+                if (auraGain > 0) gainAura(auraGain, "бустер");
+                pendingSpecs.clear();
                 resolveBlackShots();
                 applyGravity();
                 phase = Phase.FALL;
@@ -377,6 +409,7 @@ public class GameView extends View {
                 int n = findMatches();
                 if (n > 0) {
                     combo++;
+                    findSpecCreations();
                     spawnForMarked();
                     phase = Phase.CLEAR;
                     timer = 190;
@@ -498,26 +531,81 @@ public class GameView extends View {
     }
 
     private int themeFor(int lv) {
-        if (lv <= 4) return 0;
-        if (lv <= 8) return 1;
-        if (lv <= 12) return 2;
-        if (lv <= 16) return 3;
-        if (lv <= 20) return 4;
-        if (lv <= 24) return 5;
-        if (lv <= 28) return 6;
-        if (lv <= 32) return 7;
-        if (lv <= 36) return 8;
-        return 9;
+        // На 500 уровнях темы повторяются, но раскладка всегда своя.
+        if (lv == 1) return 0;
+        int lane = (lv - 2) % 60;
+        if (lane < 6) return 1; if (lane < 12) return 2; if (lane < 18) return 3;
+        if (lane < 24) return 4; if (lane < 30) return 5; if (lane < 36) return 6;
+        if (lane < 42) return 7; if (lane < 48) return 8; if (lane < 54) return 0;
+        return 9; // хаос
     }
 
-    private int blocksFor(int lv) {
-        if (lv <= 4) return 0;
-        return Math.min(15, 3 + lv / 3);
+    private int blockTypeFor(int theme, int lv, int r, int c) {
+        if (theme != 9) return theme;
+        // Хаос/микс — детерминированный узор по уровню (одинаковый при каждом запуске).
+        int x = Math.abs((lv * 13 + r * 7 + c * 11) % 8);
+        return 1 + x;
     }
 
-    private int blockTypeFor(int theme) {
-        if (theme == 9) return 1 + rnd.nextInt(8);
-        return theme;
+    private boolean levelFilled(int[] m, int r, int c) {
+        if (r < 0 || r >= SIZE || c < 0 || c >= SIZE) return false;
+        return m[r * SIZE + c] != 0;
+    }
+
+    /** Геометрическая фигура блоков для уровня — фиксированная, без рандома. */
+    private int[] shapeForLevel(int lv) {
+        int[] m = new int[SIZE * SIZE];
+        if (lv <= 1) return m;
+        int p = lv - 2; // 0..498
+        int shape = p % 20;   // вид фигуры
+        int blockType = p / 20; // какой блок используется (для разнообразия темы)
+        int rot = (p / 5) % 4;
+        int s = blockType + 1; // маркер заполнения
+        for (int r = 0; r < SIZE; r++) {
+            for (int c = 0; c < SIZE; c++) {
+                int rr = r, cc = c;
+                if (rot == 1) { rr = c; cc = SIZE - 1 - r; }
+                else if (rot == 2) { rr = SIZE - 1 - r; cc = SIZE - 1 - c; }
+                else if (rot == 3) { rr = SIZE - 1 - c; cc = r; }
+                boolean on = false;
+                switch (shape) {
+                    case 0: on = (r == 0 || r == 6 || c == 0 || c == 6); break; // рамка
+                    case 1: on = (r == c || r + c == 6); break; // крест X
+                    case 2: on = (r == 3 || c == 3); break; // плюс
+                    case 3: on = (r == c); break; // диагональ
+                    case 4: on = (r + c == 6); break; // обратная диагональ
+                    case 5: on = ((r == 1 || r == 5) && c >= 1 && c <= 5) || ((c == 1 || c == 5) && r >= 1 && r <= 5); break; // ромб/квадрат
+                    case 6: on = (r == 0 || r == 6) && c >= 1 && c <= 5; break; // полосы верх/низ
+                    case 7: on = (c == 0 || c == 6) && r >= 1 && r <= 5; break; // полосы лево/право
+                    case 8: on = (r <= 2 && c <= 2) || (r >= 4 && c >= 4); break; // уголки
+                    case 9: on = (r <= 2 && c >= 4) || (r >= 4 && c <= 2); break; // уголки 2
+                    case 10: on = (r == 1 || r == 3 || r == 5) && (c == 1 || c == 3 || c == 5); break; // точки сетка
+                    case 11: on = (r == 2 || r == 4) && c >= 1 && c <= 5; break; // две линии
+                    case 12: on = (c == 2 || c == 4) && r >= 1 && r <= 5; break; // две колонки
+                    case 13: on = (rr + cc < 4) || (rr + cc > 8); break; // треугольники
+                    case 14: on = (Math.abs(r - 3) == 2 && Math.abs(c - 3) <= 2) || (Math.abs(c - 3) == 2 && Math.abs(r - 3) <= 2); break; // кольцо
+                    case 15: on = (r == 3 && c >= 1 && c <= 5) || (c == 3 && r >= 1 && r <= 5) || (r == 1 && c == 3) || (r == 5 && c == 3); break; // снежинка
+                    case 16: on = (r == 0 || r == 6 || c == 3); break; // буква П
+                    case 17: on = (c == 0 || c == 6 || r == 3); break; // буква Н
+                    case 18: on = (r == 0 && c <= 3) || (c == 0 && r <= 3) || (r == 6 && c >= 3) || (c == 6 && r >= 3) || (r == 3 && c == 3); break; // зигзаг
+                    case 19: on = (r >= 2 && r <= 4 && c >= 2 && c <= 4) && !(r == 3 && c == 3); break; // центр-кольцо
+                }
+                if (on) m[r * SIZE + c] = s;
+            }
+        }
+        // Босс-уровни (каждый 25-й) плотнее: добавляем центр.
+        if (lv % 25 == 0) {
+            m[3 * SIZE + 2] = s; m[3 * SIZE + 3] = s; m[3 * SIZE + 4] = s;
+            m[2 * SIZE + 3] = s; m[4 * SIZE + 3] = s;
+        }
+        // Раз в 100 уровней — почти полная решётка.
+        if (lv % 100 == 0) {
+            for (int r = 1; r <= 5; r++) for (int c = 1; c <= 5; c++)
+                if ((r + c) % 2 == 0) m[r * SIZE + c] = s;
+        }
+        // Гарантируем проходимость: центр должен быть свободен.
+        m[3 * SIZE + 3] = 0;
+        return m;
     }
 
     private void finishTurn() {
@@ -536,8 +624,18 @@ public class GameView extends View {
 
     // ----------поле----------
 
-    private int targetFor(int lv) { return 450 + (lv - 1) * 55; }
-    private int movesFor(int lv) { return Math.max(20, 32 - (lv - 1) / 4); }
+    private int targetFor(int lv) {
+        if (lv <= 40) return 520 + (lv - 1) * 70;
+        if (lv <= 150) return 3300 + (lv - 40) * 95;
+        if (lv <= 300) return 14000 + (lv - 150) * 115;
+        return 31200 + (lv - 300) * 130;
+    }
+    private int movesFor(int lv) {
+        if (lv <= 40) return Math.max(22, 34 - (lv - 1) / 4);
+        if (lv <= 150) return Math.max(18, 26 - (lv - 40) / 18);
+        if (lv <= 300) return Math.max(16, 20 - (lv - 150) / 50);
+        return Math.max(14, 18 - (lv - 300) / 60);
+    }
 
     private void startLevel(int lv) {
         level = Math.max(1, Math.min(MAX_LEVEL, lv));
@@ -546,8 +644,13 @@ public class GameView extends View {
         score = 0;
         combo = 0;
         selR = selC = -1;
+        makeSpec = SPEC_NONE;
+        pendingSpecs.clear();
+        rainbowTarget = -1;
         phase = Phase.IDLE;
         particles.clear();
+        // Детерминированный рандом уровня: раскладка и падение фишек одинаковые.
+        levelRnd = new Random(levelSeed(level));
         genBoard();
     }
 
@@ -559,6 +662,8 @@ public class GameView extends View {
     }
 
     private void genBoard() {
+        // Детерминированная генерация: у каждого уровня одно и то же поле.
+        Random lr = new Random(levelSeed(level));
         int guard = 0;
         do {
             for (int r = 0; r < SIZE; r++) {
@@ -566,7 +671,7 @@ public class GameView extends View {
                     int t;
                     int attempts = 0;
                     do {
-                        t = rnd.nextInt(6);
+                        t = lr.nextInt(6);
                         attempts++;
                     } while (attempts < 40 && makesMatch(r, c, t));
                     cells[r][c] = new Cell(t, c, r);
@@ -574,21 +679,32 @@ public class GameView extends View {
             }
             placeBlocks();
             guard++;
-        } while (!hasMove() && guard < 60);
+        } while (!hasMove() && guard < 80);
+        // Сбросим поток падения, чтобы он был привязан к уровню.
+        levelRnd = new Random(levelSeed(level) ^ 0x9E3779B9L);
     }
 
+    private long levelSeed(int lv) { return 10007L * lv + 424242L; }
+
     /** Блоки уровней: лёд, песок, окаменелости, клетки, чёрный блок и их смесь. */
+    /** Фиксированная раскладка уровня: каждый раз одинаковая, с разными фигурами. */
     private void placeBlocks() {
-        int nb = blocksFor(level);
+        for (int r = 0; r < SIZE; r++)
+            for (int c = 0; c < SIZE; c++)
+                if (cells[r][c] != null) { cells[r][c].block = 0; cells[r][c].blockHp = 0; }
+
+        int[] shape = shapeForLevel(level);
         int theme = themeFor(level);
-        int placed = 0, guard = 0;
-        while (placed < nb && guard++ < 200) {
-            int r = rnd.nextInt(SIZE), c = rnd.nextInt(SIZE);
-            Cell cell = cells[r][c];
-            if (cell == null || cell.block != 0) continue;
-            cell.block = blockTypeFor(theme);
-            cell.blockHp = blockHpFor(cell.block);
-            placed++;
+        int placed = 0;
+        for (int r = 0; r < SIZE; r++) {
+            for (int c = 0; c < SIZE; c++) {
+                if (shape[r * SIZE + c] == 0) continue;
+                Cell cell = cells[r][c];
+                if (cell == null) continue;
+                cell.block = blockTypeFor(theme, level, r, c);
+                cell.blockHp = blockHpFor(cell.block);
+                placed++;
+            }
         }
         blocksLeft = placed;
     }
@@ -633,9 +749,9 @@ public class GameView extends View {
             int c = 0;
             while (c < SIZE) {
                 Cell a = cells[r][c];
-                int t = a == null ? -1 : a.type;
+                int t = (a == null || a.block != 0) ? -1 : a.type;
                 int e = c + 1;
-                while (e < SIZE && t >= 0 && cells[r][e] != null && cells[r][e].type == t) e++;
+                while (e < SIZE && t >= 0 && cells[r][e] != null && cells[r][e].block == 0 && cells[r][e].type == t) e++;
                 if (t >= 0 && e - c >= 3) for (int i = c; i < e; i++) marked[r][i] = true;
                 c = e;
             }
@@ -644,9 +760,9 @@ public class GameView extends View {
             int r = 0;
             while (r < SIZE) {
                 Cell a = cells[r][c];
-                int t = a == null ? -1 : a.type;
+                int t = (a == null || a.block != 0) ? -1 : a.type;
                 int e = r + 1;
-                while (e < SIZE && t >= 0 && cells[e][c] != null && cells[e][c].type == t) e++;
+                while (e < SIZE && t >= 0 && cells[e][c] != null && cells[e][c].block == 0 && cells[e][c].type == t) e++;
                 if (t >= 0 && e - r >= 3) for (int i = r; i < e; i++) marked[i][c] = true;
                 r = e;
             }
@@ -664,7 +780,7 @@ public class GameView extends View {
                 }
             }
             for (int r = write; r >= 0; r--) {
-                cells[r][c] = new Cell(rnd.nextInt(6), c, r - write - 1);
+                cells[r][c] = new Cell(levelRnd.nextInt(6), c, r - write - 1);
             }
         }
     }
@@ -752,6 +868,224 @@ public class GameView extends View {
 
     private void say(String s) { toast = s; toastT = 2200; }
 
+    private void gainAura(int n, String why) {
+        if (n <= 0) return;
+        aura += n;
+        auraFlash = 500;
+        save();
+        if (why != null && !why.isEmpty()) say("+" + n + " ауры: " + why);
+    }
+
+    // ----------бустеры (создание)----------
+
+    private void findSpecCreations() {
+        pendingSpecs.clear();
+        // Горизонтальные группы длиной >= 4
+        for (int r = 0; r < SIZE; r++) {
+            int c = 0;
+            while (c < SIZE) {
+                if (!marked[r][c] || cells[r][c] == null || cells[r][c].block != 0) { c++; continue; }
+                int t = cells[r][c].type;
+                int e = c + 1;
+                while (e < SIZE && marked[r][e] && cells[r][e] != null && cells[r][e].block == 0
+                        && cells[r][e].type == t) e++;
+                int len = e - c;
+                if (len >= 5) queueSpec(r, pickMarkedCol(r, c, e), SPEC_RAINBOW);
+                else if (len == 4) queueSpec(r, pickMarkedCol(r, c, e), SPEC_H);
+                c = e;
+            }
+        }
+        // Вертикальные группы длиной >= 4
+        for (int c = 0; c < SIZE; c++) {
+            int r = 0;
+            while (r < SIZE) {
+                if (!marked[r][c] || cells[r][c] == null || cells[r][c].block != 0) { r++; continue; }
+                int t = cells[r][c].type;
+                int e = r + 1;
+                while (e < SIZE && marked[e][c] && cells[e][c] != null && cells[e][c].block == 0
+                        && cells[e][c].type == t) e++;
+                int len = e - r;
+                if (len >= 5) queueSpec(pickMarkedRow(c, r, e), SPEC_RAINBOW);
+                else if (len == 4) queueSpec(pickMarkedRow(c, r, e), SPEC_V);
+                r = e;
+            }
+        }
+        // Квадрат 2x2
+        for (int r = 0; r < SIZE - 1; r++) {
+            for (int c = 0; c < SIZE - 1; c++) {
+                Cell a = cells[r][c], b = cells[r][c + 1], d = cells[r + 1][c], e = cells[r + 1][c + 1];
+                if (a == null || b == null || d == null || e == null) continue;
+                if (a.block != 0 || b.block != 0 || d.block != 0 || e.block != 0) continue;
+                if (!marked[r][c] || !marked[r][c + 1] || !marked[r + 1][c] || !marked[r + 1][c + 1]) continue;
+                int t = a.type;
+                if (b.type == t && d.type == t && e.type == t) {
+                    int pr = (r == sw2r || r + 1 == sw2r) ? sw2r : r;
+                    int pc = (c == sw2c || c + 1 == sw2c) ? sw2c : c;
+                    queueSpec(pr, pc, SPEC_BOMB);
+                }
+            }
+        }
+    }
+
+    private int pickMarkedCol(int r, int c0, int c1) {
+        if (sw2r == r && sw2c >= c0 && sw2c < c1) return sw2c;
+        if (sw1r == r && sw1c >= c0 && sw1c < c1) return sw1c;
+        return c0 + (c1 - c0) / 2;
+    }
+    private int pickMarkedRow(int c, int r0, int r1) {
+        if (sw2c == c && sw2r >= r0 && sw2r < r1) return sw2r;
+        if (sw1c == c && sw1r >= r0 && sw1r < r1) return sw1r;
+        return r0 + (r1 - r0) / 2;
+    }
+
+    private void queueSpec(int r, int c, int spec) {
+        if (r < 0 || c < 0 || r >= SIZE || c >= SIZE) return;
+        Cell cell = cells[r][c];
+        if (cell == null || cell.block != 0) return;
+        for (int[] p : pendingSpecs) if (p[0] == r && p[1] == c) { if (spec > p[2]) p[2] = spec; return; }
+        pendingSpecs.add(new int[]{r, c, spec});
+    }
+
+    private boolean isSpecPending(int r, int c) {
+        for (int[] p : pendingSpecs) if (p[0] == r && p[1] == c) return true;
+        return false;
+    }
+
+    /** Свап двух бустеров/бустера активирует их даже без ряда из трёх. */
+    private boolean maybeTriggerSwappedSpecials() {
+        Cell a = cells[sw2r][sw2c]; // after swap positions
+        Cell b = cells[sw1r][sw1c];
+        if (a == null || b == null) return false;
+        boolean aSpec = a.block == 0 && a.special != SPEC_NONE;
+        boolean bSpec = b.block == 0 && b.special != SPEC_NONE;
+        if (!aSpec && !bSpec) return false;
+        if (aSpec && bSpec) {
+            // Комбо: если есть радуга — очистить весь цвет другого бустера/самый частый.
+            if (a.special == SPEC_RAINBOW || b.special == SPEC_RAINBOW) {
+                int color = (a.special == SPEC_RAINBOW) ? b.type : a.type;
+                rainbowTarget = color;
+            }
+            marked[sw2r][sw2c] = true;
+            marked[sw1r][sw1c] = true;
+            return true;
+        }
+        // Радуга + обычная фишка: убираем все фишки этого цвета.
+        if (aSpec && a.special == SPEC_RAINBOW && b.block == 0) { rainbowTarget = b.type; marked[sw2r][sw2c] = true; return true; }
+        if (bSpec && b.special == SPEC_RAINBOW && a.block == 0) { rainbowTarget = a.type; marked[sw1r][sw1c] = true; return true; }
+        // Обычный бустер — просто активируем.
+        if (aSpec) { marked[sw2r][sw2c] = true; return true; }
+        if (bSpec) { marked[sw1r][sw1c] = true; return true; }
+        return false;
+    }
+
+    private void activateSpecial(int r, int c, int spec, int type) {
+        burst(BX + c * STRIDE + CELL / 2f, BY + r * STRIDE + CELL / 2f, Sprites.GOLD);
+        switch (spec) {
+            case SPEC_H:
+                for (int cc = 0; cc < SIZE; cc++) markCell(r, cc);
+                say("Бустер: ряд!");
+                break;
+            case SPEC_V:
+                for (int rr = 0; rr < SIZE; rr++) markCell(rr, c);
+                say("Бустер: колонка!");
+                break;
+            case SPEC_BOMB:
+                for (int rr = r - 1; rr <= r + 1; rr++)
+                    for (int cc = c - 1; cc <= c + 1; cc++) markCell(rr, cc);
+                say("Бустер: взрыв!");
+                break;
+            case SPEC_RAINBOW:
+                int target = mostCommonType(type);
+                for (int rr = 0; rr < SIZE; rr++)
+                    for (int cc = 0; cc < SIZE; cc++) {
+                        Cell cell = cells[rr][cc];
+                        if (cell != null && cell.block == 0 && cell.type == target) markCell(rr, cc);
+                    }
+                say("Радуга!");
+                break;
+        }
+    }
+
+    private int mostCommonType(int fallback) {
+        int[] cnt = new int[6];
+        for (int r = 0; r < SIZE; r++)
+            for (int c = 0; c < SIZE; c++) {
+                Cell cell = cells[r][c];
+                if (cell != null && cell.block == 0) cnt[cell.type]++;
+            }
+        int best = fallback, bestN = -1;
+        for (int i = 0; i < 6; i++) if (cnt[i] > bestN) { bestN = cnt[i]; best = i; }
+        return best;
+    }
+
+    private void markCell(int r, int c) {
+        if (r < 0 || c < 0 || r >= SIZE || c >= SIZE) return;
+        if (marked[r][c]) return;
+        Cell cell = cells[r][c];
+        if (cell == null) return;
+        marked[r][c] = true;
+        // Цепная реакция: попали в бустер — активируем и его.
+        if (cell.block == 0 && cell.special != SPEC_NONE) {
+            // отметим специальный; фактическая очистка происходит в общем цикле, 
+            // но чтобы цепочка сработала сейчас расширим область.
+            // Чтобы не рекурсировать бесконечно, marked уже true.
+            expandSpecial(r, c, cell.special, cell.type);
+        }
+    }
+
+    private void expandSpecial(int r, int c, int spec, int type) {
+        if (spec == SPEC_H) {
+            for (int cc = 0; cc < SIZE; cc++) markCellSimple(r, cc);
+        } else if (spec == SPEC_V) {
+            for (int rr = 0; rr < SIZE; rr++) markCellSimple(rr, c);
+        } else if (spec == SPEC_BOMB) {
+            for (int rr = r - 1; rr <= r + 1; rr++)
+                for (int cc = c - 1; cc <= c + 1; cc++) markCellSimple(rr, cc);
+        } else if (spec == SPEC_RAINBOW) {
+            int t = (rainbowTarget >= 0) ? rainbowTarget : mostCommonType(type);
+            rainbowTarget = -1;
+            for (int rr = 0; rr < SIZE; rr++)
+                for (int cc = 0; cc < SIZE; cc++) {
+                    Cell cell = cells[rr][cc];
+                    if (cell != null && cell.block == 0 && cell.type == t) markCellSimple(rr, cc);
+                }
+        }
+    }
+
+    /** Помечаем без повторного запуска expand (используется внутри expand, цепочка через markCell). */
+    private void markCellSimple(int r, int c) {
+        if (r < 0 || c < 0 || r >= SIZE || c >= SIZE) return;
+        if (marked[r][c]) return;
+        Cell cell = cells[r][c];
+        if (cell == null) return;
+        marked[r][c] = true;
+        if (cell.block == 0 && cell.special != SPEC_NONE) {
+            expandSpecial(r, c, cell.special, cell.type);
+        }
+    }
+
+    /** Расширяет marked по цепным бустерам и начисляет ауру за их использование. */
+    private int expandMarkedSpecials() {
+        int auraGain = 0;
+        boolean changed = true;
+        boolean[][] counted = new boolean[SIZE][SIZE];
+        while (changed) {
+            changed = false;
+            for (int r = 0; r < SIZE; r++) {
+                for (int c = 0; c < SIZE; c++) {
+                    if (!marked[r][c] || counted[r][c]) continue;
+                    Cell cell = cells[r][c];
+                    if (cell == null || cell.block != 0 || cell.special == SPEC_NONE) continue;
+                    counted[r][c] = true;
+                    auraGain += 1;
+                    expandSpecial(r, c, cell.special, cell.type);
+                    changed = true;
+                }
+            }
+        }
+        return auraGain;
+    }
+
     // ----------команда----------
 
     private int[] teamCodes() {
@@ -796,8 +1130,6 @@ public class GameView extends View {
         float max = Math.max(0f, 200 + rows * 168f - 690f);
         return Math.max(0f, Math.min(max, v));
     }
-
-    // ----------арена и бои----------
 
     // ----------прокачка растений за ауру----------
 
@@ -899,19 +1231,22 @@ public class GameView extends View {
             return;
         }
 
-        // Сила врагов подстраивается под выбранную команду и номер уровня.
+        // Сила врагов подстраивается под команду и плавно растёт на 150 уровнях.
         int avgHp = 0, avgAtk = 0;
         for (Fighter f : team) { avgHp += f.maxHp; avgAtk += f.atk; }
         avgHp /= team.size();
         avgAtk /= team.size();
-        int count = 1 + Math.min(2, (battleLevel - 1) / 3);
+        int count = 1 + (battleLevel >= 20 ? 1 : 0) + (battleLevel >= 60 ? 1 : 0);
+        if (battleLevel >= 120) count = 3;
+        float hpMul = 0.70f + battleLevel * 0.018f + (battleLevel / 25) * 0.03f;
+        float atkMul = 0.55f + battleLevel * 0.012f;
         for (int i = 0; i < count; i++) {
-            int rar = Math.min(3, (battleLevel - 1) / 3 + (battleLevel > 3 && i == count - 1 ? 1 : 0));
+            int rar = Math.min(3, battleLevel / 35 + (i == count - 1 && battleLevel >= 50 ? 1 : 0));
             int code = rnd.nextInt(1 << 13) | (rar << 13) | (1 << 8);
-            int hp = Math.max(12, (int) (avgHp * (0.75f + battleLevel * 0.11f)))
-                    + rar * 6 + rnd.nextInt(6);
-            int atk = Math.max(3, (int) (avgAtk * (0.55f + battleLevel * 0.085f))) + rar;
-            if (i == count - 1 && count > 1) { hp = (int) (hp * 1.25f); atk += 2; }
+            int hp = Math.max(14, (int) (avgHp * hpMul)) + rar * 8 + (battleLevel % 10);
+            int atk = Math.max(3, (int) (avgAtk * atkMul)) + rar + (battleLevel >= 80 ? 2 : 0);
+            if (i == count - 1 && count > 1) { hp = (int) (hp * 1.20f); atk += 2; }
+            if (battleLevel % 25 == 0) { hp = (int) (hp * 1.25f); atk += 3; } // босс
             Fighter e = new Fighter(code, true, hp, atk);
             e.x = 240 + (i - (count - 1) / 2f) * 132f;
             e.y = 210f;
@@ -1005,7 +1340,7 @@ public class GameView extends View {
     }
 
     private void winBattle() {
-        lastAuraGain = 5 + battleLevel * 4;
+        lastAuraGain = 6 + battleLevel * 3 + (battleLevel % 25 == 0 ? 20 : 0);
         aura += lastAuraGain;
         if (battleLevel + 1 > battleUnlocked) {
             battleUnlocked = Math.min(MAX_ARENA_LEVEL, battleLevel + 1);
@@ -1068,7 +1403,7 @@ public class GameView extends View {
         RectF[] rects;
         switch (screen) {
             case MENU: rects = new RectF[]{bPlay, bArena, bGarden, bCollect, bHelp}; break;
-            case LEVELS: rects = new RectF[]{bBackTop}; break;
+            case LEVELS: rects = new RectF[]{bBackTop, bLvlPrev, bLvlNext}; break;
             case GAME:
                 if (phase == Phase.WIN) rects = new RectF[]{bWinNext, bWinGarden, bWinMenu};
                 else if (phase == Phase.LOSE) rects = new RectF[]{bGameRetry, bGameBack};
@@ -1080,7 +1415,7 @@ public class GameView extends View {
                 else rects = new RectF[]{bBackTop, bBackLow, bScrollUp, bScrollDown};
                 break;
             case TEAM: rects = new RectF[]{bBackTop, bTeamUp, bTeamGo, bTeamDown}; break;
-            case ARENA_LEVELS: rects = new RectF[]{bBackTop, bBackLow, bArenaTeam}; break;
+            case ARENA_LEVELS: rects = new RectF[]{bBackTop, bBackLow, bArenaTeam, bArenaPrev, bArenaNext}; break;
             case BATTLE:
                 if (battlePhase == 2) rects = new RectF[]{bBackTop, bBattleNext, bBattleAgain, bBattleMenu};
                 else if (battlePhase == 3) rects = new RectF[]{bBackTop, bBattleAgain, bBattleMenu};
@@ -1095,7 +1430,7 @@ public class GameView extends View {
     private void dispatchDown(float x, float y) {
         switch (screen) {
             case MENU:
-                if (bPlay.contains(x, y)) screen = Screen.LEVELS;
+                if (bPlay.contains(x, y)) { levelPage = Math.max(0, (unlocked - 1) / LEVELS_PER_PAGE); screen = Screen.LEVELS; }
                 else if (bArena.contains(x, y)) { screen = Screen.TEAM; teamScroll = 0; }
                 else if (bGarden.contains(x, y)) screen = Screen.GARDEN;
                 else if (bCollect.contains(x, y)) { screen = Screen.COLLECT; collectScroll = 0; }
@@ -1103,12 +1438,19 @@ public class GameView extends View {
                 break;
             case LEVELS:
                 if (bBackTop.contains(x, y)) { screen = Screen.MENU; break; }
-                for (int i = 0; i < MAX_LEVEL; i++) {
-                    RectF r = levelRect(i);
-                    if (r.contains(x, y)) {
-                        if (i + 1 <= unlocked) { startLevel(i + 1); screen = Screen.GAME; }
-                        else say("Уровень пока закрыт");
-                        break;
+                if (bLvlPrev.contains(x, y)) { if (levelPage > 0) levelPage--; break; }
+                if (bLvlNext.contains(x, y)) { if (levelPage < levelPageCount() - 1) levelPage++; break; }
+                {
+                    int start = levelPage * LEVELS_PER_PAGE;
+                    int count = Math.min(LEVELS_PER_PAGE, MAX_LEVEL - start);
+                    for (int i = 0; i < count; i++) {
+                        RectF r = levelRect(i);
+                        if (r.contains(x, y)) {
+                            int lv = start + i + 1;
+                            if (lv <= unlocked) { startLevel(lv); screen = Screen.GAME; }
+                            else say("Уровень пока закрыт");
+                            break;
+                        }
                     }
                 }
                 break;
@@ -1185,12 +1527,19 @@ public class GameView extends View {
                     break;
                 }
                 if (bArenaTeam.contains(x, y)) { screen = Screen.TEAM; teamScroll = 0; break; }
-                for (int i = 0; i < MAX_ARENA_LEVEL; i++) {
-                    RectF r = arenaRect(i);
-                    if (r.contains(x, y)) {
-                        if (i + 1 <= battleUnlocked) startBattle(i + 1);
-                        else say("Арена-уровень пока закрыт");
-                        break;
+                if (bArenaPrev.contains(x, y)) { if (arenaPage > 0) arenaPage--; break; }
+                if (bArenaNext.contains(x, y)) { if (arenaPage < arenaPageCount() - 1) arenaPage++; break; }
+                {
+                    int start = arenaPage * ARENA_PER_PAGE;
+                    int count = Math.min(ARENA_PER_PAGE, MAX_ARENA_LEVEL - start);
+                    for (int i = 0; i < count; i++) {
+                        RectF r = arenaRect(i);
+                        if (r.contains(x, y)) {
+                            int lv = start + i + 1;
+                            if (lv <= battleUnlocked) startBattle(lv);
+                            else say("Арена-уровень пока закрыт");
+                            break;
+                        }
                     }
                 }
                 break;
@@ -1245,12 +1594,31 @@ public class GameView extends View {
         if (selR < 0) {
             selR = r; selC = c;
         } else if (selR == r && selC == c) {
-            selR = selC = -1;
+            if (tapped.special != SPEC_NONE) {
+                activateBoosterAlone(r, c);
+                selR = selC = -1;
+            } else {
+                selR = selC = -1;
+            }
         } else if (Math.abs(selR - r) + Math.abs(selC - c) == 1) {
             beginSwap(selR, selC, r, c);
         } else {
             selR = r; selC = c;
         }
+    }
+
+    /** Тап по бустеру отдельно — активирует его за ход. */
+    private void activateBoosterAlone(int r, int c) {
+        Cell cell = cells[r][c];
+        if (cell == null || cell.block != 0 || cell.special == SPEC_NONE) return;
+        marked = new boolean[SIZE][SIZE];
+        marked[r][c] = true;
+        moves--;
+        combo = 1;
+        pendingSpecs.clear();
+        spawnForMarked();
+        phase = Phase.CLEAR;
+        timer = 200;
     }
 
     // ----------отрисовка----------
@@ -1475,25 +1843,37 @@ public class GameView extends View {
                 Sprites.TEXT, Paint.Align.CENTER);
     }
 
-    /** Уровни идут змейкой слева направо, как цепочка из звеньев. */
+    // ----------выбор уровней (500)----------
+    private int levelPage = 0; // страница по 40 уровней
+    private static final int LEVELS_PER_PAGE = 40;
+    private final RectF bLvlPrev = new RectF(20, 712, 110, 760);
+    private final RectF bLvlNext = new RectF(370, 712, 460, 760);
+    private int arenaPage = 0;
+    private static final int ARENA_PER_PAGE = 50;
+    private final RectF bArenaPrev = new RectF(20, 712, 110, 760);
+    private final RectF bArenaNext = new RectF(370, 712, 460, 760);
+
+    private int levelPageCount() { return (MAX_LEVEL + LEVELS_PER_PAGE - 1) / LEVELS_PER_PAGE; }
+
     private RectF levelRect(int i) {
         int row = i / 8, step = i % 8;
         int col = (row % 2 == 0) ? step : (7 - step);
-        float x = 24 + col * 55, y = 158 + row * 106;
-        return new RectF(x, y, x + 48, y + 48);
+        float x = 24 + col * 55, y = 148 + row * 92;
+        return new RectF(x, y, x + 48, y + 46);
     }
 
-    private void drawChain(Canvas c) {
-        for (int i = 0; i < MAX_LEVEL - 1; i++) {
+    private void drawChain(Canvas c, int start, int count) {
+        for (int i = 0; i < count - 1; i++) {
             RectF a = levelRect(i), b = levelRect(i + 1);
+            int la = start + i + 1, lb = start + i + 2;
             float x1 = a.centerX(), y1 = a.centerY();
             float x2 = b.centerX(), y2 = b.centerY();
-            boolean lit = i + 2 <= unlocked;
+            boolean lit = lb <= unlocked;
             p.setStyle(Paint.Style.STROKE);
-            p.setStrokeWidth(8);
+            p.setStrokeWidth(7);
             p.setColor(0xFF0B0F1A);
             c.drawLine(x1, y1, x2, y2, p);
-            p.setStrokeWidth(4);
+            p.setStrokeWidth(3);
             p.setColor(lit ? Sprites.GOLD : 0xFF39456B);
             c.drawLine(x1, y1, x2, y2, p);
             float dx = x2 - x1, dy = y2 - y1;
@@ -1513,20 +1893,23 @@ public class GameView extends View {
     }
 
     private void drawLevels(Canvas c) {
-        panel(c, new RectF(20, 18, 460, 142), Sprites.PANEL2);
-        text(c, "ВЫБОР УРОВНЯ", VW / 2f, 62, 28, Sprites.TEXT, Paint.Align.CENTER);
-        c.drawBitmap(Sprites.seedIcon, null, new RectF(150, 82, 172, 104), p);
-        text(c, "× " + seeds, 182, 101, 17, Sprites.GREEN, Paint.Align.LEFT);
-        text(c, "1 семя за уровень", 430, 101, 14, Sprites.GOLD, Paint.Align.RIGHT);
+        panel(c, new RectF(20, 18, 460, 116), Sprites.PANEL2);
+        text(c, "ВЫБОР УРОВНЯ", VW / 2f, 52, 28, Sprites.TEXT, Paint.Align.CENTER);
+        c.drawBitmap(Sprites.seedIcon, null, new RectF(150, 68, 172, 90), p);
+        text(c, "× " + seeds, 182, 87, 17, Sprites.GREEN, Paint.Align.LEFT);
+        text(c, "1 семя за уровень", 430, 87, 14, Sprites.GOLD, Paint.Align.RIGHT);
         button(c, bBackTop, "←", false, Sprites.GOLD);
 
-        drawChain(c);
-        for (int i = 0; i < MAX_LEVEL; i++) {
+        int start = levelPage * LEVELS_PER_PAGE;
+        int count = Math.min(LEVELS_PER_PAGE, MAX_LEVEL - start);
+        drawChain(c, start, count);
+        for (int i = 0; i < count; i++) {
+            int lv = start + i + 1;
             RectF r = levelRect(i);
-            boolean open = i + 1 <= unlocked;
-            boolean current = i + 1 == unlocked;
+            boolean open = lv <= unlocked;
+            boolean current = lv == unlocked;
             int col = current ? Sprites.GOLD : (open ? Sprites.GREEN : Sprites.PANEL2);
-            button(c, r, String.valueOf(i + 1), open, col);
+            button(c, r, String.valueOf(lv), open, col);
             if (!open) {
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(0xB00B0F1A);
@@ -1539,14 +1922,28 @@ public class GameView extends View {
                 c.drawBitmap(Sprites.starIcon, null,
                         new RectF(r.right - 17, r.top + 1, r.right - 3, r.top + 15), p);
             }
+            // отметка босса/особых
+            if (lv % 25 == 0) {
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(2);
+                p.setColor(Sprites.RED);
+                c.drawRoundRect(r, 9, 9, p);
+                p.setStyle(Paint.Style.FILL);
+            }
         }
-        int theme = themeFor(Math.max(1, unlocked));
-        text(c, "Цепочка: " + THEME_NAMES[theme] + " · лёд, пески, клетки, чёрный блок",
-                VW / 2f, 676, 12, Sprites.CYAN, Paint.Align.CENTER);
-        panel(c, new RectF(40, 736, 440, 758), Sprites.PANEL2);
+        int theme = themeFor(Math.min(MAX_LEVEL, Math.max(1, start + 1)));
+        text(c, "Мир " + (levelPage + 1) + "/" + levelPageCount() + " · " + THEME_NAMES[theme],
+                VW / 2f, 666, 13, Sprites.CYAN, Paint.Align.CENTER);
+
+        button(c, bLvlPrev, "← МИР", levelPage > 0, Sprites.CYAN);
+        text(c, (start + 1) + "-" + (start + count) + " из " + MAX_LEVEL, VW / 2f, 742, 15,
+                Sprites.TEXT, Paint.Align.CENTER);
+        button(c, bLvlNext, "МИР →", levelPage < levelPageCount() - 1, Sprites.CYAN);
+
+        panel(c, new RectF(40, 776, 440, 794), Sprites.PANEL2);
         p.setStyle(Paint.Style.FILL);
         p.setColor(Sprites.GREEN);
-        c.drawRect(42, 738, 42 + 396f * unlocked / MAX_LEVEL, 756, p);
+        c.drawRect(42, 778, 42 + 396f * unlocked / MAX_LEVEL, 792, p);
         p.setStyle(Paint.Style.FILL);
     }
 
@@ -1608,6 +2005,9 @@ public class GameView extends View {
                     float off = (CELL - sz) / 2f;
                     c.drawBitmap(Sprites.tiles[cell.type], null,
                             new RectF(x + off, y + off + bob, x + off + sz, y + off + sz + bob), p);
+                    if (cell.block == 0 && cell.special != SPEC_NONE) {
+                        drawSpecial(c, x + off, y + off + bob, sz, cell.special);
+                    }
                 }
                 if (cell.block != 0) drawBlock(c, x, y, cell);
             }
@@ -1665,6 +2065,50 @@ public class GameView extends View {
             button(c, bGameRetry, "ЕЩЁ РАЗ", true, Sprites.GOLD);
             button(c, bGameBack, "В МЕНЮ", false, Sprites.PANEL2);
         }
+    }
+
+    /** Значок бустера поверх фишки. */
+    private void drawSpecial(Canvas c, float x, float y, float sz, int spec) {
+        float cx = x + sz / 2f, cy = y + sz / 2f;
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(3);
+        p.setColor(0xFFFFFFFF);
+        if (spec == SPEC_H) {
+            c.drawLine(x + 6, cy, x + sz - 6, cy, p);
+            c.drawLine(x + 8, cy - 7, x + 6, cy, p);
+            c.drawLine(x + 8, cy + 7, x + 6, cy, p);
+            c.drawLine(x + sz - 8, cy - 7, x + sz - 6, cy, p);
+            c.drawLine(x + sz - 8, cy + 7, x + sz - 6, cy, p);
+        } else if (spec == SPEC_V) {
+            c.drawLine(cx, y + 6, cx, y + sz - 6, p);
+            c.drawLine(cx - 7, y + 8, cx, y + 6, p);
+            c.drawLine(cx + 7, y + 8, cx, y + 6, p);
+            c.drawLine(cx - 7, y + sz - 8, cx, y + sz - 6, p);
+            c.drawLine(cx + 7, y + sz - 8, cx, y + sz - 6, p);
+        } else if (spec == SPEC_BOMB) {
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(0xCC0B0F1A);
+            c.drawCircle(cx, cy, sz * 0.28f, p);
+            p.setStyle(Paint.Style.STROKE);
+            p.setColor(Sprites.GOLD);
+            c.drawCircle(cx, cy, sz * 0.28f, p);
+            p.setStyle(Paint.Style.FILL);
+            p.setColor(Sprites.GOLD);
+            c.drawRect(cx - 2, y + 6, cx + 2, y + 14, p);
+        } else if (spec == SPEC_RAINBOW) {
+            p.setStyle(Paint.Style.FILL);
+            int[] cols = {Sprites.CYAN, Sprites.GOLD, Sprites.RED, Sprites.GREEN, Sprites.PURPLE, Sprites.CREAM};
+            for (int i = 0; i < 6; i++) {
+                p.setColor(cols[i]);
+                float a = (float) (i * Math.PI * 2 / 6 - Math.PI / 2);
+                c.drawCircle(cx + (float) Math.cos(a) * sz * 0.18f,
+                        cy + (float) Math.sin(a) * sz * 0.18f, 4.5f, p);
+            }
+            p.setColor(0xFFFFFFFF);
+            c.drawCircle(cx, cy, 4f, p);
+        }
+        p.setStyle(Paint.Style.FILL);
+        p.setStrokeWidth(1);
     }
 
     /** Пиксельные накладки: лёд, песок, окаменелость, клетка, чёрный блок. */
@@ -2059,50 +2503,57 @@ public class GameView extends View {
 
     private RectF arenaRect(int i) {
         int col = i % 5, row = i / 5;
-        float x = 24 + col * 88, y = 170 + row * 104;
-        return new RectF(x, y, x + 74, y + 74);
+        float x = 24 + col * 88, y = 152 + row * 84;
+        return new RectF(x, y, x + 74, y + 60);
     }
 
+    private int arenaPageCount() { return (MAX_ARENA_LEVEL + ARENA_PER_PAGE - 1) / ARENA_PER_PAGE; }
+
     private void drawArenaLevels(Canvas c) {
-        panel(c, new RectF(20, 18, 460, 142), Sprites.PURPLE);
-        text(c, "АРЕНА АУРЫ", VW / 2f, 60, 28, Sprites.TEXT, Paint.Align.CENTER);
-        c.drawBitmap(Sprites.sparkIcon, null, new RectF(118, 78, 142, 102), p);
-        text(c, "Аура: " + aura, 150, 98, 17,
+        panel(c, new RectF(20, 18, 460, 124), Sprites.PURPLE);
+        text(c, "АРЕНА АУРЫ", VW / 2f, 56, 28, Sprites.TEXT, Paint.Align.CENTER);
+        c.drawBitmap(Sprites.sparkIcon, null, new RectF(118, 72, 142, 96), p);
+        text(c, "Аура: " + aura, 150, 92, 17,
                 auraFlash > 0 ? Sprites.GOLD : Sprites.PURPLE, Paint.Align.LEFT);
-        text(c, "Враги усиливаются", 430, 98, 13, Sprites.MUTED, Paint.Align.RIGHT);
+        text(c, "150 уровней", 430, 92, 13, Sprites.MUTED, Paint.Align.RIGHT);
         button(c, bBackTop, "←", false, Sprites.GOLD);
 
-        for (int i = 0; i < MAX_ARENA_LEVEL; i++) {
+        int start = arenaPage * ARENA_PER_PAGE;
+        int count = Math.min(ARENA_PER_PAGE, MAX_ARENA_LEVEL - start);
+        for (int i = 0; i < count; i++) {
+            int lv = start + i + 1;
             RectF r = arenaRect(i);
-            boolean open = i + 1 <= battleUnlocked;
-            boolean current = i + 1 == battleUnlocked;
+            boolean open = lv <= battleUnlocked;
+            boolean current = lv == battleUnlocked;
             int col = current ? Sprites.GOLD : (open ? Sprites.PURPLE : Sprites.PANEL2);
-            button(c, r, String.valueOf(i + 1), open, col);
+            button(c, r, String.valueOf(lv), open, col);
             if (!open) {
                 p.setStyle(Paint.Style.FILL);
                 p.setColor(0xB00B0F1A);
                 c.drawRoundRect(r, 9, 9, p);
                 c.drawBitmap(Sprites.lockIcon, null,
-                        new RectF(r.centerX() - 12, r.centerY() - 19,
-                                r.centerX() + 12, r.centerY() + 5), p);
+                        new RectF(r.centerX() - 10, r.centerY() - 16,
+                                r.centerX() + 10, r.centerY() + 4), p);
                 p.setStyle(Paint.Style.FILL);
             } else if (current) {
                 c.drawBitmap(Sprites.starIcon, null,
-                        new RectF(r.right - 22, r.top + 2, r.right - 5, r.top + 19), p);
+                        new RectF(r.right - 18, r.top + 2, r.right - 4, r.top + 16), p);
+            }
+            if (lv % 10 == 0) {
+                p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2); p.setColor(Sprites.RED);
+                c.drawRoundRect(r, 9, 9, p); p.setStyle(Paint.Style.FILL);
             }
         }
 
-        panel(c, new RectF(30, 392, 450, 564), Sprites.PANEL2);
-        text(c, "Как устроена арена", VW / 2f, 424, 19, Sprites.GOLD, Paint.Align.CENTER);
-        text(c, "• Сражаются выбранные тобой", 48, 456, 14, Sprites.TEXT, Paint.Align.LEFT);
-        text(c, "  растения (до 4) из команды", 48, 478, 14, Sprites.TEXT, Paint.Align.LEFT);
-        text(c, "• Тапни врага, чтобы бить", 48, 500, 14, Sprites.TEXT, Paint.Align.LEFT);
-        text(c, "• Сила врагов зависит от команды", 48, 522, 14, Sprites.TEXT, Paint.Align.LEFT);
-        text(c, "  и растёт с каждым уровнем", 48, 544, 14, Sprites.TEXT, Paint.Align.LEFT);
-        text(c, "Растения лечатся перед каждым боем", VW / 2f, 590, 13,
-                Sprites.GREEN, Paint.Align.CENTER);
-        button(c, bArenaTeam, "ВЫБРАТЬ КОМАНДУ", false, Sprites.CYAN);
-        button(c, bBackLow, "В МЕНЮ", false, Sprites.GOLD);
+        text(c, "Выбери команду до 4 растений · враги растут с уровнем",
+                VW / 2f, 656, 12, Sprites.TEXT, Paint.Align.CENTER);
+        button(c, bArenaPrev, "←", arenaPage > 0, Sprites.CYAN);
+        text(c, (start + 1) + "-" + (start + count) + " из " + MAX_ARENA_LEVEL, VW / 2f, 742, 15,
+                Sprites.TEXT, Paint.Align.CENTER);
+        button(c, bArenaNext, "→", arenaPage < arenaPageCount() - 1, Sprites.CYAN);
+
+        button(c, bArenaTeam, "КОМАНДА", false, Sprites.CYAN);
+        button(c, bBackLow, "МЕНЮ", false, Sprites.GOLD);
     }
 
     private void hpBar(Canvas c, Fighter f, float x, float y, float w) {
@@ -2213,31 +2664,30 @@ public class GameView extends View {
         text(c, "КАК ИГРАТЬ", VW / 2f, 64, 28, Sprites.TEXT, Paint.Align.CENTER);
         button(c, bBackTop, "←", false, Sprites.GOLD);
         String[] lines = {
-                "1. Меняй соседние фишки —",
-                "   собери три в ряд.",
+                "1. Собирай 3+ в ряд. 4 в ряд =",
+                "   бустер-линия, 5 = радуга,",
+                "   квадрат 2x2 = бомба.",
+                "   Тапни бустер, чтобы включить.",
                 "",
-                "2. За пройденный уровень — 1 семя.",
+                "2. За бустеры даётся аура.",
+                "   Аура прокачивает растения",
+                "   в коллекции (нажми на растение).",
                 "",
-                "3. В огороде сажай семя, поливай",
-                "   раз в минуту. Три полива —",
-                "   новое растение!",
+                "3. 500 фиксированных уровней:",
+                "   каждый раз одинаковая фигура",
+                "   из камней, льда, песка и др.",
                 "",
-                "4. Четыре редкости: обычная,",
+                "4. Огород: семя → полив 3 раза",
+                "   (1 мин). Редкости: обычная,",
                 "   редкая, эпическая, легендарная.",
                 "",
-                "5. Коллекцию листай свайпом",
-                "   или стрелками ↑↓.",
+                "5. Арена: 150 уровней, враги",
+                "   усиливаются. Команда до 4.",
                 "",
-                "6. Перед ареной выбери до 4",
-                "   растений. Враги зависят от",
-                "   команды. Победа даёт ауру —",
-                "   прокачивай в коллекции.",
-                "",
-                "7. Блоки бьют рядом 3 в ряд:",
-                "   лёд/клетка — 1 удар, песок/",
-                "   заросли — 2, окаменелость/",
-                "   колючки — 3, камень — 4.",
-                "   Чёрный блок стреляет в клетку."
+                "6. Блоки (удары рядом 3 в ряд):",
+                "   лёд/клетка 1, песок/заросли 2,",
+                "   окаменелость/колючки 3, камень 4.",
+                "   Чёрный блок стреляет по клетке."
         };
         int y = 122;
         for (String l : lines) {
