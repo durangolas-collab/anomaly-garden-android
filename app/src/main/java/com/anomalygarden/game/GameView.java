@@ -905,8 +905,8 @@ public class GameView extends View {
                 while (e < SIZE && marked[e][c] && cells[e][c] != null && cells[e][c].block == 0
                         && cells[e][c].type == t) e++;
                 int len = e - r;
-                if (len >= 5) queueSpec(pickMarkedRow(c, r, e), SPEC_RAINBOW);
-                else if (len == 4) queueSpec(pickMarkedRow(c, r, e), SPEC_V);
+                if (len >= 5) queueSpec(pickMarkedRow(c, r, e), c, SPEC_RAINBOW);
+                else if (len == 4) queueSpec(pickMarkedRow(c, r, e), c, SPEC_V);
                 r = e;
             }
         }
