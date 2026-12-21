@@ -2234,7 +2234,7 @@ public class GameView extends View {
             boolean horiz = spec == SPEC_H;
             // Мягкое свечение вокруг линии.
             bp.setShader(new RadialGradient(cx, cy, r * 0.1f, cx, cy, r,
-                    new int[]{0x66FFFFFF, 0x001A2A44}, Shader.TileMode.CLAMP));
+                    new int[]{0x66FFFFFF, 0x001A2A44}, new float[]{0f, 1f}, Shader.TileMode.CLAMP));
             c.drawCircle(cx, cy, r * 0.95f, bp);
             // Энергетическая полоса с радужным ядром.
             int[] g = {0xFF7FE8FF, 0xFFFFFFFF, 0xFFFFD34D, 0xFFFFFFFF, 0xFF7FE8FF};
@@ -2263,13 +2263,14 @@ public class GameView extends View {
         } else if (spec == SPEC_BOMB) {
             // Тёплое свечение.
             bp.setShader(new RadialGradient(cx, cy, r * 0.2f, cx, cy, r,
-                    new int[]{0x66FF9A3C, 0x00FF9A3C}, Shader.TileMode.CLAMP));
+                    new int[]{0x66FF9A3C, 0x00FF9A3C}, new float[]{0f, 1f}, Shader.TileMode.CLAMP));
             c.drawCircle(cx, cy, r * 0.95f, bp);
             // Металлический корпус с бликом.
             float br = sz * 0.3f;
             float by = cy + sz * 0.05f;
             bp.setShader(new RadialGradient(cx - br * 0.35f, by - br * 0.35f, br * 0.1f,
-                    cx, by, br, new int[]{0xFF7A8799, 0xFF232B3A, 0xFF080B12}, Shader.TileMode.CLAMP));
+                    cx, by, br, new int[]{0xFF7A8799, 0xFF232B3A, 0xFF080B12},
+                    new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
             c.drawCircle(cx, by, br, bp);
             bp.setShader(null);
             bp.setStyle(Paint.Style.STROKE);
@@ -2286,7 +2287,8 @@ public class GameView extends View {
             float spark = 0.5f + 0.5f * (float) Math.sin(starT * 11f);
             float sx = cx + sz * 0.07f, sy = y + sz * 0.1f;
             bp.setShader(new RadialGradient(sx, sy, 0f, sx, sy, sz * (0.1f + 0.06f * spark),
-                    new int[]{0xFFFFFFFF, 0xFFFFB03C, 0x00FF6A1E}, Shader.TileMode.CLAMP));
+                    new int[]{0xFFFFFFFF, 0xFFFFB03C, 0x00FF6A1E},
+                    new float[]{0f, 0.5f, 1f}, Shader.TileMode.CLAMP));
             c.drawCircle(sx, sy, sz * (0.1f + 0.06f * spark), bp);
         } else if (spec == SPEC_RAINBOW) {
             // Вращающаяся радужная воронка.
