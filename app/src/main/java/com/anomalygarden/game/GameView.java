@@ -3,8 +3,13 @@ package com.anomalygarden.game;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.graphics.Canvas;
+import android.graphics.LinearGradient;
 import android.graphics.Paint;
+import android.graphics.Path;
+import android.graphics.RadialGradient;
 import android.graphics.RectF;
+import android.graphics.Shader;
+import android.graphics.SweepGradient;
 import android.graphics.Typeface;
 import android.os.Handler;
 import android.os.Looper;
@@ -16,7 +21,7 @@ import java.util.Random;
 
 /** Вся игра: меню, уровни, «три в ряд», огород, коллекция, команда и арена ауры. */
 public class GameView extends View {
-    static final String VERSION = "1.4.0";
+    static final String VERSION = "1.4.1";
     static final int VW = 480, VH = 800;
     static final int SIZE = 7;
     static final int CELL = 52, GAP = 4, STRIDE = CELL + GAP;
@@ -92,6 +97,7 @@ public class GameView extends View {
     private final SharedPreferences prefs;
     private final Paint p;
     private final Paint tp;
+    private final Paint bp = new Paint(Paint.ANTI_ALIAS_FLAG); // иконки бустеров
     private final Random rnd = new Random();
     private Random levelRnd = new Random();
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -363,6 +369,9 @@ public class GameView extends View {
                     cell.scale = 1f;
                     marked[rr][cc] = false;
                     burst(BX + cc * STRIDE + CELL / 2f, BY + rr * STRIDE + CELL / 2f, Sprites.GOLD);
+                    if (spec == SPEC_BOMB) say("Квадрат собран — бомба!");
+                    else if (spec == SPEC_RAINBOW) say("Пятёрка — радуга!");
+                    else say("Линия собрана — бустер!");
                     auraGain += 2; // за создание бустера
                 }
                 // Расширяем зону по уже отмеченным бустерам (цепная реакция).
@@ -414,6 +423,11 @@ public class GameView extends View {
                     phase = Phase.CLEAR;
                     timer = 190;
                 } else {
+                    // Чёрный блок или падение могли оставить поле без хода — тасуем бесплатно.
+                    if (!hasMove()) {
+                        reshuffleBoard();
+                        findMatches();
+                    }
                     finishTurn();
                 }
             }
@@ -558,9 +572,8 @@ public class GameView extends View {
         if (lv <= 1) return m;
         int p = lv - 2; // 0..498
         int shape = p % 20;   // вид фигуры
-        int blockType = p / 20; // какой блок используется (для разнообразия темы)
         int rot = (p / 5) % 4;
-        int s = blockType + 1; // маркер заполнения
+        int s = (p / 20) % 8 + 1; // маркер заполнения
         for (int r = 0; r < SIZE; r++) {
             for (int c = 0; c < SIZE; c++) {
                 int rr = r, cc = c;
@@ -574,12 +587,12 @@ public class GameView extends View {
                     case 2: on = (r == 3 || c == 3); break; // плюс
                     case 3: on = (r == c); break; // диагональ
                     case 4: on = (r + c == 6); break; // обратная диагональ
-                    case 5: on = ((r == 1 || r == 5) && c >= 1 && c <= 5) || ((c == 1 || c == 5) && r >= 1 && r <= 5); break; // ромб/квадрат
+                    case 5: on = ((r == 1 || r == 5) && c >= 1 && c <= 5) || ((c == 1 || c == 5) && r >= 1 && r <= 5); break; // ромб
                     case 6: on = (r == 0 || r == 6) && c >= 1 && c <= 5; break; // полосы верх/низ
                     case 7: on = (c == 0 || c == 6) && r >= 1 && r <= 5; break; // полосы лево/право
                     case 8: on = (r <= 2 && c <= 2) || (r >= 4 && c >= 4); break; // уголки
                     case 9: on = (r <= 2 && c >= 4) || (r >= 4 && c <= 2); break; // уголки 2
-                    case 10: on = (r == 1 || r == 3 || r == 5) && (c == 1 || c == 3 || c == 5); break; // точки сетка
+                    case 10: on = (r == 1 || r == 3 || r == 5) && (c == 1 || c == 3 || c == 5); break; // сетка
                     case 11: on = (r == 2 || r == 4) && c >= 1 && c <= 5; break; // две линии
                     case 12: on = (c == 2 || c == 4) && r >= 1 && r <= 5; break; // две колонки
                     case 13: on = (rr + cc < 4) || (rr + cc > 8); break; // треугольники
@@ -593,17 +606,29 @@ public class GameView extends View {
                 if (on) m[r * SIZE + c] = s;
             }
         }
-        // Босс-уровни (каждый 25-й) плотнее: добавляем центр.
+        // Босс-уровни плотнее, но не забивают поле.
         if (lv % 25 == 0) {
             m[3 * SIZE + 2] = s; m[3 * SIZE + 3] = s; m[3 * SIZE + 4] = s;
             m[2 * SIZE + 3] = s; m[4 * SIZE + 3] = s;
         }
-        // Раз в 100 уровней — почти полная решётка.
         if (lv % 100 == 0) {
             for (int r = 1; r <= 5; r++) for (int c = 1; c <= 5; c++)
                 if ((r + c) % 2 == 0) m[r * SIZE + c] = s;
         }
-        // Гарантируем проходимость: центр должен быть свободен.
+        m[3 * SIZE + 3] = 0; // центр всегда свободен
+
+        // Ограничиваем число блоков: мягкий старт, максимум 18 на поздних уровнях.
+        ArrayList<Integer> cand = new ArrayList<>();
+        for (int i = 0; i < m.length; i++) if (m[i] != 0) cand.add(i);
+        int max = 4 + Math.min(14, lv / 20);
+        if (cand.size() > max) {
+            boolean[] keep = new boolean[cand.size()];
+            int step = cand.size() / max;
+            int start = (int) (levelSeed(lv) % Math.max(1, step));
+            for (int k = 0; k < max; k++) keep[(start + k * step) % cand.size()] = true;
+            for (int i = 0; i < m.length; i++) m[i] = 0;
+            for (int i = 0; i < cand.size(); i++) if (keep[i]) m[cand.get(i)] = s;
+        }
         m[3 * SIZE + 3] = 0;
         return m;
     }
@@ -624,17 +649,19 @@ public class GameView extends View {
 
     // ----------поле----------
 
+    /** Цель всегда достижима: 3-в-ряд даёт 30 очков, комбо и бустеры добавляют. */
     private int targetFor(int lv) {
-        if (lv <= 40) return 520 + (lv - 1) * 70;
-        if (lv <= 150) return 3300 + (lv - 40) * 95;
-        if (lv <= 300) return 14000 + (lv - 150) * 115;
-        return 31200 + (lv - 300) * 130;
+        int moves = movesFor(lv);
+        int perMove = 20 + Math.min(30, (int) (lv * 0.07f));
+        return moves * perMove;
     }
+
+    /** Ходов стало больше — уровень решается тактикой, а не невезением. */
     private int movesFor(int lv) {
-        if (lv <= 40) return Math.max(22, 34 - (lv - 1) / 4);
-        if (lv <= 150) return Math.max(18, 26 - (lv - 40) / 18);
-        if (lv <= 300) return Math.max(16, 20 - (lv - 150) / 50);
-        return Math.max(14, 18 - (lv - 300) / 60);
+        if (lv <= 40) return 34 - lv / 8;              // 34 → 29
+        if (lv <= 150) return 29 - (lv - 40) / 22;     // 29 → 24
+        if (lv <= 300) return 24 - (lv - 150) / 60;    // 24 → 22
+        return Math.max(20, 22 - (lv - 300) / 100);    // 22 → 20
     }
 
     private void startLevel(int lv) {
@@ -662,26 +689,129 @@ public class GameView extends View {
     }
 
     private void genBoard() {
-        // Детерминированная генерация: у каждого уровня одно и то же поле.
-        Random lr = new Random(levelSeed(level));
-        int guard = 0;
+        // Один уровень = одно поле. Повторяем до тех пор, пока нет готовых рядов
+        // и есть хотя бы один честный ход. Если не получилось — включаем запасной узор.
+        int attempt = 0;
         do {
-            for (int r = 0; r < SIZE; r++) {
-                for (int c = 0; c < SIZE; c++) {
-                    int t;
-                    int attempts = 0;
-                    do {
-                        t = lr.nextInt(6);
-                        attempts++;
-                    } while (attempts < 40 && makesMatch(r, c, t));
-                    cells[r][c] = new Cell(t, c, r);
-                }
-            }
+            fillTypes(new Random(levelSeed(level) ^ ((long) attempt << 17)));
             placeBlocks();
-            guard++;
-        } while (!hasMove() && guard < 80);
-        // Сбросим поток падения, чтобы он был привязан к уровню.
+            attempt++;
+        } while ((boardHasMatch() || !hasMove()) && attempt < 120);
+        if (boardHasMatch() || !hasMove()) makeGuaranteedPlayable();
+        // Поток падения тоже привязан к уровню.
         levelRnd = new Random(levelSeed(level) ^ 0x9E3779B9L);
+    }
+
+    private void fillTypes(Random lr) {
+        for (int r = 0; r < SIZE; r++) {
+            for (int c = 0; c < SIZE; c++) {
+                int t;
+                int attempts = 0;
+                do {
+                    t = lr.nextInt(6);
+                    attempts++;
+                } while (attempts < 60 && makesMatch(r, c, t));
+                cells[r][c] = new Cell(t, c, r);
+            }
+        }
+    }
+
+    /** Есть ли уже собранный ряд/квадрат до первого хода игрока. */
+    private boolean boardHasMatch() {
+        for (int r = 0; r < SIZE; r++) {
+            int runType = -1, run = 0;
+            for (int c = 0; c < SIZE; c++) {
+                Cell x = cells[r][c];
+                int t = (x == null || x.block != 0) ? -1 : x.type;
+                if (t >= 0 && t == runType) run++;
+                else { runType = t; run = 1; }
+                if (run >= 3) return true;
+            }
+        }
+        for (int c = 0; c < SIZE; c++) {
+            int runType = -1, run = 0;
+            for (int r = 0; r < SIZE; r++) {
+                Cell x = cells[r][c];
+                int t = (x == null || x.block != 0) ? -1 : x.type;
+                if (t >= 0 && t == runType) run++;
+                else { runType = t; run = 1; }
+                if (run >= 3) return true;
+            }
+        }
+        for (int r = 0; r < SIZE - 1; r++) {
+            for (int c = 0; c < SIZE - 1; c++) {
+                Cell a = cells[r][c], b = cells[r][c + 1];
+                Cell d = cells[r + 1][c], e = cells[r + 1][c + 1];
+                if (a == null || b == null || d == null || e == null) continue;
+                if (a.block != 0 || b.block != 0 || d.block != 0 || e.block != 0) continue;
+                if (a.type == b.type && a.type == d.type && a.type == e.type) return true;
+            }
+        }
+        return false;
+    }
+
+    private int countBlocks() {
+        int n = 0;
+        for (int r = 0; r < SIZE; r++)
+            for (int c = 0; c < SIZE; c++)
+                if (cells[r][c] != null && cells[r][c].block != 0) n++;
+        return n;
+    }
+
+    /** Гарантированно проходимый узор: swap (2,2)↔(3,2) собирает тройку в строке 3. */
+    private void makeGuaranteedPlayable() {
+        int shift = (int) (levelSeed(level) % 6);
+        for (int r = 0; r < SIZE; r++) {
+            for (int c = 0; c < SIZE; c++) {
+                Cell x = cells[r][c];
+                if (x == null) continue;
+                x.special = SPEC_NONE;
+                x.type = (r + 2 * c + shift) % 6;
+            }
+        }
+        // Освобождаем только область будущего хода, остальные фигуры блоков сохраняем.
+        for (int r = 2; r <= 4; r++) {
+            for (int c = 1; c <= 3; c++) {
+                Cell x = cells[r][c];
+                if (x == null) continue;
+                x.block = 0;
+                x.blockHp = 0;
+            }
+        }
+        // Здесь будет честный ход даже после босс-уровня.
+        cells[2][1].type = 0; cells[2][2].type = 0; cells[2][3].type = 1;
+        cells[3][1].type = 0; cells[3][2].type = 1; cells[3][3].type = 0;
+        cells[4][1].type = 1;
+        blocksLeft = countBlocks();
+    }
+
+    /** Если после падения ходов не осталось — аккуратно тасуем свободные фишки. */
+    private void reshuffleBoard() {
+        ArrayList<int[]> free = new ArrayList<>();
+        ArrayList<Integer> types = new ArrayList<>();
+        for (int r = 0; r < SIZE; r++) {
+            for (int c = 0; c < SIZE; c++) {
+                Cell x = cells[r][c];
+                if (x == null || x.block != 0) continue;
+                free.add(new int[]{r, c});
+                types.add(x.type);
+            }
+        }
+        if (free.size() < 3) { makeGuaranteedPlayable(); return; }
+        for (int attempt = 0; attempt < 60; attempt++) {
+            for (int i = types.size() - 1; i > 0; i--) {
+                int j = levelRnd.nextInt(i + 1);
+                int tmp = types.get(i);
+                types.set(i, types.get(j));
+                types.set(j, tmp);
+            }
+            for (int i = 0; i < free.size(); i++) {
+                cells[free.get(i)[0]][free.get(i)[1]].type = types.get(i);
+            }
+            if (!boardHasMatch() && hasMove()) return;
+        }
+        makeGuaranteedPlayable();
+        say("Поле перетасовано — ходи!");
     }
 
     private long levelSeed(int lv) { return 10007L * lv + 424242L; }
@@ -765,6 +895,21 @@ public class GameView extends View {
                 while (e < SIZE && t >= 0 && cells[e][c] != null && cells[e][c].block == 0 && cells[e][c].type == t) e++;
                 if (t >= 0 && e - r >= 3) for (int i = r; i < e; i++) marked[i][c] = true;
                 r = e;
+            }
+        }
+        // Квадрат 2x2 из одного цвета — тоже собрание, из него родится бомба.
+        for (int r = 0; r < SIZE - 1; r++) {
+            for (int c = 0; c < SIZE - 1; c++) {
+                Cell a = cells[r][c], b = cells[r][c + 1];
+                Cell d = cells[r + 1][c], e = cells[r + 1][c + 1];
+                if (a == null || b == null || d == null || e == null) continue;
+                if (a.block != 0 || b.block != 0 || d.block != 0 || e.block != 0) continue;
+                if (a.type == b.type && a.type == d.type && a.type == e.type) {
+                    marked[r][c] = true;
+                    marked[r][c + 1] = true;
+                    marked[r + 1][c] = true;
+                    marked[r + 1][c + 1] = true;
+                }
             }
         }
         return countMarked();
@@ -910,18 +1055,24 @@ public class GameView extends View {
                 r = e;
             }
         }
-        // Квадрат 2x2
+        // Квадрат 2x2 любого цвета даёт бомбу. Один квадрат = одна бомба.
+        boolean[][] used = new boolean[SIZE][SIZE];
         for (int r = 0; r < SIZE - 1; r++) {
             for (int c = 0; c < SIZE - 1; c++) {
+                if (used[r][c] || used[r][c + 1] || used[r + 1][c] || used[r + 1][c + 1]) continue;
                 Cell a = cells[r][c], b = cells[r][c + 1], d = cells[r + 1][c], e = cells[r + 1][c + 1];
                 if (a == null || b == null || d == null || e == null) continue;
                 if (a.block != 0 || b.block != 0 || d.block != 0 || e.block != 0) continue;
                 if (!marked[r][c] || !marked[r][c + 1] || !marked[r + 1][c] || !marked[r + 1][c + 1]) continue;
                 int t = a.type;
                 if (b.type == t && d.type == t && e.type == t) {
-                    int pr = (r == sw2r || r + 1 == sw2r) ? sw2r : r;
-                    int pc = (c == sw2c || c + 1 == sw2c) ? sw2c : c;
+                    int pr = r, pc = c;
+                    if (sw2r == r || sw2r == r + 1) { pr = sw2r; pc = sw2c; }
+                    else if (sw1r == r || sw1r == r + 1) { pr = sw1r; pc = sw1c; }
+                    if (pc < c || pc > c + 1 || pr < r || pr > r + 1) { pr = r; pc = c; }
                     queueSpec(pr, pc, SPEC_BOMB);
+                    used[r][c] = true; used[r][c + 1] = true;
+                    used[r + 1][c] = true; used[r + 1][c + 1] = true;
                 }
             }
         }
@@ -992,7 +1143,9 @@ public class GameView extends View {
             case SPEC_BOMB:
                 for (int rr = r - 1; rr <= r + 1; rr++)
                     for (int cc = c - 1; cc <= c + 1; cc++) markCell(rr, cc);
-                say("Бустер: взрыв!");
+                markCell(r - 2, c); markCell(r + 2, c);
+                markCell(r, c - 2); markCell(r, c + 2);
+                say("Бомба из квадрата!");
                 break;
             case SPEC_RAINBOW:
                 int target = mostCommonType(type);
@@ -1041,6 +1194,8 @@ public class GameView extends View {
         } else if (spec == SPEC_BOMB) {
             for (int rr = r - 1; rr <= r + 1; rr++)
                 for (int cc = c - 1; cc <= c + 1; cc++) markCellSimple(rr, cc);
+            markCellSimple(r - 2, c); markCellSimple(r + 2, c);
+            markCellSimple(r, c - 2); markCellSimple(r, c + 2);
         } else if (spec == SPEC_RAINBOW) {
             int t = (rainbowTarget >= 0) ? rainbowTarget : mostCommonType(type);
             rainbowTarget = -1;
@@ -2067,48 +2222,106 @@ public class GameView extends View {
         }
     }
 
-    /** Значок бустера поверх фишки. */
+    /** Объёмный значок бустера поверх фишки: свечение, градиенты, анимация. */
     private void drawSpecial(Canvas c, float x, float y, float sz, int spec) {
         float cx = x + sz / 2f, cy = y + sz / 2f;
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(3);
-        p.setColor(0xFFFFFFFF);
-        if (spec == SPEC_H) {
-            c.drawLine(x + 6, cy, x + sz - 6, cy, p);
-            c.drawLine(x + 8, cy - 7, x + 6, cy, p);
-            c.drawLine(x + 8, cy + 7, x + 6, cy, p);
-            c.drawLine(x + sz - 8, cy - 7, x + sz - 6, cy, p);
-            c.drawLine(x + sz - 8, cy + 7, x + sz - 6, cy, p);
-        } else if (spec == SPEC_V) {
-            c.drawLine(cx, y + 6, cx, y + sz - 6, p);
-            c.drawLine(cx - 7, y + 8, cx, y + 6, p);
-            c.drawLine(cx + 7, y + 8, cx, y + 6, p);
-            c.drawLine(cx - 7, y + sz - 8, cx, y + sz - 6, p);
-            c.drawLine(cx + 7, y + sz - 8, cx, y + sz - 6, p);
-        } else if (spec == SPEC_BOMB) {
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(0xCC0B0F1A);
-            c.drawCircle(cx, cy, sz * 0.28f, p);
-            p.setStyle(Paint.Style.STROKE);
-            p.setColor(Sprites.GOLD);
-            c.drawCircle(cx, cy, sz * 0.28f, p);
-            p.setStyle(Paint.Style.FILL);
-            p.setColor(Sprites.GOLD);
-            c.drawRect(cx - 2, y + 6, cx + 2, y + 14, p);
-        } else if (spec == SPEC_RAINBOW) {
-            p.setStyle(Paint.Style.FILL);
-            int[] cols = {Sprites.CYAN, Sprites.GOLD, Sprites.RED, Sprites.GREEN, Sprites.PURPLE, Sprites.CREAM};
-            for (int i = 0; i < 6; i++) {
-                p.setColor(cols[i]);
-                float a = (float) (i * Math.PI * 2 / 6 - Math.PI / 2);
-                c.drawCircle(cx + (float) Math.cos(a) * sz * 0.18f,
-                        cy + (float) Math.sin(a) * sz * 0.18f, 4.5f, p);
+        float r = sz * 0.5f;
+        bp.setAlpha(255);
+        bp.setStyle(Paint.Style.FILL);
+        bp.setStrokeCap(Paint.Cap.ROUND);
+
+        if (spec == SPEC_H || spec == SPEC_V) {
+            boolean horiz = spec == SPEC_H;
+            // Мягкое свечение вокруг линии.
+            bp.setShader(new RadialGradient(cx, cy, r * 0.1f, cx, cy, r,
+                    new int[]{0x66FFFFFF, 0x001A2A44}, Shader.TileMode.CLAMP));
+            c.drawCircle(cx, cy, r * 0.95f, bp);
+            // Энергетическая полоса с радужным ядром.
+            int[] g = {0xFF7FE8FF, 0xFFFFFFFF, 0xFFFFD34D, 0xFFFFFFFF, 0xFF7FE8FF};
+            float[] pos = {0f, 0.2f, 0.5f, 0.8f, 1f};
+            bp.setShader(horiz
+                    ? new LinearGradient(x, cy, x + sz, cy, g, pos, Shader.TileMode.CLAMP)
+                    : new LinearGradient(cx, y, cx, y + sz, g, pos, Shader.TileMode.CLAMP));
+            float band = sz * 0.17f;
+            if (horiz) c.drawRect(x + sz * 0.05f, cy - band / 2f, x + sz * 0.95f, cy + band / 2f, bp);
+            else c.drawRect(cx - band / 2f, y + sz * 0.05f, cx + band / 2f, y + sz * 0.95f, bp);
+            bp.setShader(null);
+            // Стрелки на обоих концах.
+            bp.setColor(0xFFFFFFFF);
+            bp.setStyle(Paint.Style.STROKE);
+            bp.setStrokeWidth(sz * 0.07f);
+            for (int s : new int[]{-1, 1}) {
+                float tip = (horiz ? cx : cy) + s * sz * 0.36f;
+                if (horiz) {
+                    c.drawLine(tip - s * sz * 0.1f, cy - sz * 0.14f, tip, cy, bp);
+                    c.drawLine(tip - s * sz * 0.1f, cy + sz * 0.14f, tip, cy, bp);
+                } else {
+                    c.drawLine(cx - sz * 0.14f, tip - s * sz * 0.1f, cx, tip, bp);
+                    c.drawLine(cx + sz * 0.14f, tip - s * sz * 0.1f, cx, tip, bp);
+                }
             }
-            p.setColor(0xFFFFFFFF);
-            c.drawCircle(cx, cy, 4f, p);
+        } else if (spec == SPEC_BOMB) {
+            // Тёплое свечение.
+            bp.setShader(new RadialGradient(cx, cy, r * 0.2f, cx, cy, r,
+                    new int[]{0x66FF9A3C, 0x00FF9A3C}, Shader.TileMode.CLAMP));
+            c.drawCircle(cx, cy, r * 0.95f, bp);
+            // Металлический корпус с бликом.
+            float br = sz * 0.3f;
+            float by = cy + sz * 0.05f;
+            bp.setShader(new RadialGradient(cx - br * 0.35f, by - br * 0.35f, br * 0.1f,
+                    cx, by, br, new int[]{0xFF7A8799, 0xFF232B3A, 0xFF080B12}, Shader.TileMode.CLAMP));
+            c.drawCircle(cx, by, br, bp);
+            bp.setShader(null);
+            bp.setStyle(Paint.Style.STROKE);
+            bp.setStrokeWidth(1.5f);
+            bp.setColor(0xFF9AA7BD);
+            c.drawCircle(cx, by, br, bp);
+            bp.setStyle(Paint.Style.FILL);
+            bp.setColor(0x99FFFFFF);
+            c.drawCircle(cx - br * 0.35f, by - br * 0.32f, br * 0.18f, bp);
+            // Фитиль и пульсирующая искра.
+            bp.setStrokeWidth(sz * 0.055f);
+            bp.setColor(0xFF8A5A34);
+            c.drawLine(cx, by - br, cx + sz * 0.07f, y + sz * 0.1f, bp);
+            float spark = 0.5f + 0.5f * (float) Math.sin(starT * 11f);
+            float sx = cx + sz * 0.07f, sy = y + sz * 0.1f;
+            bp.setShader(new RadialGradient(sx, sy, 0f, sx, sy, sz * (0.1f + 0.06f * spark),
+                    new int[]{0xFFFFFFFF, 0xFFFFB03C, 0x00FF6A1E}, Shader.TileMode.CLAMP));
+            c.drawCircle(sx, sy, sz * (0.1f + 0.06f * spark), bp);
+        } else if (spec == SPEC_RAINBOW) {
+            // Вращающаяся радужная воронка.
+            int[] rb = {0xFFFF5B5B, 0xFFFFB03C, 0xFFFFE95B, 0xFF5BE88A,
+                    0xFF5BC8FF, 0xFFB96BFF, 0xFFFF5B5B};
+            bp.setShader(new SweepGradient(cx, cy, rb, null));
+            c.drawCircle(cx, cy, r * 0.82f, bp);
+            bp.setShader(null);
+            // Белая звезда в центре.
+            bp.setColor(0xFFFFFFFF);
+            c.drawPath(starPath(cx, cy, r * 0.46f, r * 0.19f, 5, starT * 0.8f), bp);
+            // Тёмная окантовка для контраста на светлых фишках.
+            bp.setStyle(Paint.Style.STROKE);
+            bp.setStrokeWidth(2);
+            bp.setColor(0x660A0E1A);
+            c.drawCircle(cx, cy, r * 0.82f, bp);
         }
-        p.setStyle(Paint.Style.FILL);
-        p.setStrokeWidth(1);
+        bp.setShader(null);
+        bp.setStyle(Paint.Style.FILL);
+        bp.setStrokeWidth(1);
+    }
+
+    /** Путь звезды с чередующимися внешними и внутренними вершинами. */
+    private Path starPath(float cx, float cy, float outer, float inner, int points, double rot) {
+        Path path = new Path();
+        for (int i = 0; i < points * 2; i++) {
+            float rad = (i % 2 == 0) ? outer : inner;
+            float a = (float) (rot + i * Math.PI / points - Math.PI / 2);
+            float px = cx + (float) Math.cos(a) * rad;
+            float py = cy + (float) Math.sin(a) * rad;
+            if (i == 0) path.moveTo(px, py);
+            else path.lineTo(px, py);
+        }
+        path.close();
+        return path;
     }
 
     /** Пиксельные накладки: лёд, песок, окаменелость, клетка, чёрный блок. */

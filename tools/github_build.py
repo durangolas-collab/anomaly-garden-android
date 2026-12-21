@@ -111,7 +111,7 @@ def main():
     status = subprocess.run(["git", "status", "--porcelain"], cwd=ROOT,
                             capture_output=True, text=True).stdout
     if status.strip():
-        r = run(["git", "commit", "-m", "Build Anomaly Garden v1.4.0"], cwd=ROOT, check=False)
+        r = run(["git", "commit", "-m", "Build Anomaly Garden v1.4.1"], cwd=ROOT, check=False)
         if r.returncode != 0:
             print(redact(r.stdout[-500:] + r.stderr[-500:]))
 
